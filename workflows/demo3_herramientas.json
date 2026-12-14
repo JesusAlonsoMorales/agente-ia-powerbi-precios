@@ -1,0 +1,483 @@
+{
+  "id": "demo3Herramient1",
+  "name": "Demo 3 - Herramientas del asistente",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "accion",
+              "type": "any"
+            },
+            {
+              "name": "chat_id",
+              "type": "any"
+            },
+            {
+              "name": "sql",
+              "type": "any"
+            },
+            {
+              "name": "cliente",
+              "type": "any"
+            },
+            {
+              "name": "lineas",
+              "type": "any"
+            },
+            {
+              "name": "notas",
+              "type": "any"
+            },
+            {
+              "name": "codigo",
+              "type": "any"
+            }
+          ]
+        }
+      },
+      "id": "535b48fc-bc2e-4582-9b3a-16380f893bbd",
+      "name": "Entrada herramienta",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Valida lo que pide el agente y prepara una consulta con parámetros (nunca concatena datos en el SQL).\nconst i = $input.first().json;\nconst txt = (v) => (v === undefined || v === null ? '' : String(v)).trim();\nconst accion = txt(i.accion).toLowerCase();\nconst chat_id = txt(i.chat_id);\nconst codigo = txt(i.codigo).toUpperCase();\nconst rechazo = (error) => [{ json: { ruta: 2, ok: false, error } }];\nconst lineas = () => {\n  let v = i.lineas;\n  if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { return null; } }\n  return Array.isArray(v) && v.length ? v : null;\n};\nswitch (accion) {\n  case 'consultar': {\n    const sql = txt(i.sql).replace(/;\\s*$/, '');\n    const sinTextos = sql.replace(/'(?:[^']|'')*'/g, \"''\");\n    if (!/^(select|with)\\b/i.test(sql)) return rechazo('Solo se permiten consultas SELECT.');\n    if (sinTextos.includes(';')) return rechazo('Solo se permite una sentencia por consulta.');\n    // Se ejecuta con el usuario \"lector\" (solo lectura): ninguna consulta puede modificar datos.\n    return [{ json: { ruta: 0, accion, query: 'SELECT * FROM (\\n' + sql + '\\n) AS consulta LIMIT 200' } }];\n  }\n  case 'crear_presupuesto':\n  case 'crear_factura': {\n    const l = lineas();\n    if (!txt(i.cliente)) return rechazo('Falta el cliente.');\n    if (!l) return rechazo('Las líneas deben ser una lista JSON con al menos un elemento, p. ej. [{\"producto_id\":1,\"cantidad\":10}].');\n    return [{ json: { ruta: 1, accion, query: 'SELECT docs.' + accion + '($1, $2::jsonb, $3) AS r', params: [txt(i.cliente), JSON.stringify(l), txt(i.notas) || null] } }];\n  }\n  case 'facturar_presupuesto':\n  case 'ver_documento':\n    if (!codigo) return rechazo('Falta el código del documento (p. ej. P-2026-0001).');\n    return [{ json: { ruta: 1, accion, query: 'SELECT docs.' + accion + '($1) AS r', params: [codigo] } }];\n  case 'enviar_pdf':\n    if (!codigo) return rechazo('Falta el código del documento (p. ej. F-2026-0001).');\n    if (!chat_id) return rechazo('Falta el chat de destino.');\n    return [{ json: { ruta: 3, accion, chat_id, codigo, query: 'SELECT docs.ver_documento($1) AS r', params: [codigo] } }];\n  default:\n    return rechazo('Acción desconocida: ' + accion);\n}"
+      },
+      "id": "d6faad7f-cc36-4658-9ae2-db70f4ce51be",
+      "name": "Preparar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ $json.ruta }}"
+      },
+      "id": "f95b98c8-364f-4e14-8f5b-eedb1ca54b16",
+      "name": "Ruta",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.query }}",
+        "options": {}
+      },
+      "id": "e51da290-9b1a-4707-ac49-7d5fe10192a3",
+      "name": "Consulta (solo lectura)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        740,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgDemoLector0001",
+          "name": "Postgres demo (lector)"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all().map((x) => x.json);\nconst errMsg = (j) => j.message || (j.error && (j.error.message || j.error.description)) || String(j.error);\nif (items.length && items[0].error) return [{ json: { ok: false, error: errMsg(items[0]) } }];\nconst filas = items.filter((r) => Object.keys(r).length);\nconst res = { ok: true, filas: filas.length, datos: filas };\nif (filas.length === 200) res.aviso = 'Resultado limitado a 200 filas.';\nreturn [{ json: res }];"
+      },
+      "id": "6d81c343-78a7-444b-82d2-3fdcd056a89e",
+      "name": "Resultado consulta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.query }}",
+        "options": {
+          "queryReplacement": "={{ $json.params }}"
+        }
+      },
+      "id": "cf988026-facd-460a-a0f3-036ab06d30a4",
+      "name": "Documento (agente)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        740,
+        200
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgAgenteDemo0001",
+          "name": "Postgres agente"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const it = $input.first().json;\nconst errMsg = (j) => j.message || (j.error && (j.error.message || j.error.description)) || String(j.error);\nif (it.error) return [{ json: { ok: false, error: errMsg(it) } }];\nlet r = it.r;\nif (typeof r === 'string') { try { r = JSON.parse(r); } catch (e) {} }\nif (!r) return [{ json: { ok: false, error: 'No existe ningún documento con ese código.' } }];\nreturn [{ json: { ok: true, accion: $('Preparar').first().json.accion, documento: {\n  codigo: r.codigo, tipo: r.tipo, fecha: r.fecha, fecha_limite: r.fecha_limite, estado: r.estado,\n  cliente: r.cliente && r.cliente.nombre, presupuesto_origen: r.presupuesto_origen,\n  base: r.base, cuota_iva: r.cuota_iva, total: r.total,\n  lineas: (r.lineas || []).map((l) => ({ descripcion: l.descripcion, cantidad: l.cantidad, precio_unitario: l.precio_unitario, descuento_pct: l.descuento_pct, iva_pct: l.iva_pct, base_linea: l.base_linea })),\n} } }];"
+      },
+      "id": "6695d9ab-b825-431b-ab3f-e7719c3d008e",
+      "name": "Resultado documento",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ok: false, error: $input.first().json.error } }];"
+      },
+      "id": "eb9501ff-8602-4364-99d2-c5b068bc64ed",
+      "name": "Rechazo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        740,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.query }}",
+        "options": {
+          "queryReplacement": "={{ $json.params }}"
+        }
+      },
+      "id": "ee90ec44-a84b-47b1-ac29-c4588a4631d0",
+      "name": "Leer documento",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        740,
+        600
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgAgenteDemo0001",
+          "name": "Postgres agente"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Presupuesto/factura en HTML (A4) a partir del documento guardado en la base de datos.\nconst it = $input.first().json;\nif (it.error) throw new Error('No se pudo leer el documento: ' + (it.message || (it.error && it.error.message) || it.error));\nlet d = it.r;\nif (typeof d === 'string') d = JSON.parse(d);\nif (!d) throw new Error('No existe ningún documento con el código ' + $('Preparar').first().json.codigo);\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst n = (v) => Number(v) || 0;\nconst eur = (v) => n(v).toLocaleString('es-ES', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2 });\nconst num = (v) => n(v).toLocaleString('es-ES', { maximumFractionDigits: 2 });\nconst fecha = (iso) => iso ? new Date(String(iso).slice(0, 10) + 'T12:00:00').toLocaleDateString('es-ES') : '';\nconst esFactura = d.tipo === 'factura';\nconst titulo = esFactura ? 'FACTURA' : 'PRESUPUESTO';\nconst e = d.emisor || {}; const c = d.cliente || {};\n// Desglose de IVA por tipo (solo presentación; los totales son los de la base de datos).\nconst desglose = {};\nfor (const l of d.lineas || []) {\n  const k = n(l.iva_pct);\n  desglose[k] = desglose[k] || { base: 0, cuota: 0 };\n  desglose[k].base += n(l.base_linea);\n  desglose[k].cuota += Math.round(n(l.base_linea) * k) / 100;\n}\nconst filas = (d.lineas || []).map((l) => '<tr><td>' + esc(l.descripcion) + '</td><td class=\"r\">' + num(l.cantidad) + '</td><td class=\"r\">' + eur(l.precio_unitario) +\n  '</td><td class=\"r\">' + (n(l.descuento_pct) ? num(l.descuento_pct) + ' %' : '—') + '</td><td class=\"r\">' + num(l.iva_pct) + ' %</td><td class=\"r\">' + eur(l.base_linea) + '</td></tr>').join('');\nconst filasIva = Object.keys(desglose).sort((a, b) => a - b).map((k) => '<tr><td>Base ' + num(k) + ' %</td><td class=\"r\">' + eur(desglose[k].base) + '</td></tr><tr><td>IVA ' + num(k) + ' %</td><td class=\"r\">' + eur(desglose[k].cuota) + '</td></tr>').join('');\nconst html = '<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"utf-8\"><style>' +\n  '@page{size:A4;margin:0}body{font-family:Helvetica,Arial,sans-serif;color:#1f2937;font-size:12px;margin:0;padding:36px 40px;position:relative}' +\n  '.marca{position:fixed;top:42%;left:0;right:0;text-align:center;font-size:54px;font-weight:700;color:rgba(185,28,28,.10);transform:rotate(-24deg);letter-spacing:4px}' +\n  '.cab{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #3b2a20;padding-bottom:14px}' +\n  '.logo{font-size:22px;font-weight:700;color:#3b2a20}.doc{text-align:right}.doc h1{margin:0;font-size:24px;color:#3b2a20;letter-spacing:2px}' +\n  '.demo{display:inline-block;margin-top:6px;background:#fee2e2;color:#991b1b;font-weight:700;font-size:10px;padding:3px 8px;border-radius:4px}' +\n  '.partes{display:flex;gap:24px;margin:18px 0}.caja{flex:1;background:#f8f5f1;border-radius:8px;padding:12px 14px;line-height:1.5}.caja b{display:block;font-size:10px;color:#6b7280;text-transform:uppercase;margin-bottom:4px}' +\n  'table{width:100%;border-collapse:collapse}th{background:#3b2a20;color:#fff;text-align:left;padding:8px;font-size:11px}td{padding:8px;border-bottom:1px solid #e5e7eb}.r{text-align:right}' +\n  '.tot{width:45%;margin-left:auto;margin-top:14px}.tot td{border:none;padding:5px 8px}.tot .final td{border-top:2px solid #3b2a20;font-size:15px;font-weight:700}' +\n  '.pie{margin-top:28px;font-size:10px;color:#6b7280;line-height:1.5;border-top:1px solid #e5e7eb;padding-top:10px}' +\n  '</style></head><body><div class=\"marca\">DOCUMENTO DE DEMOSTRACIÓN</div>' +\n  '<div class=\"cab\"><div><div class=\"logo\">' + esc(e.nombre) + '</div><div>NIF ' + esc(e.nif) + '<br>' + esc(e.direccion) + '<br>' + esc(e.email) + '</div></div>' +\n  '<div class=\"doc\"><h1>' + titulo + '</h1><div><b>' + esc(d.codigo) + '</b></div><div>Fecha: ' + fecha(d.fecha) + '</div><div>' + (esFactura ? 'Vencimiento: ' : 'Válido hasta: ') + fecha(d.fecha_limite) + '</div>' +\n  (d.presupuesto_origen ? '<div>Según presupuesto ' + esc(d.presupuesto_origen) + '</div>' : '') + '<div class=\"demo\">DOCUMENTO DE DEMOSTRACIÓN · SIN VALIDEZ FISCAL</div></div></div>' +\n  '<div class=\"partes\"><div class=\"caja\"><b>Cliente</b>' + esc(c.nombre) + '<br>NIF ' + esc(c.nif) + '<br>' + esc(c.direccion) + ', ' + esc(c.ciudad) + '<br>' + esc(c.email) + '</div>' +\n  '<div class=\"caja\"><b>Forma de pago</b>Transferencia bancaria<br>IBAN ' + esc(e.iban) + '</div></div>' +\n  '<table><tr><th>Concepto</th><th class=\"r\">Cant.</th><th class=\"r\">Precio</th><th class=\"r\">Dto.</th><th class=\"r\">IVA</th><th class=\"r\">Importe</th></tr>' + filas + '</table>' +\n  '<table class=\"tot\">' + filasIva + '<tr class=\"final\"><td>TOTAL</td><td class=\"r\">' + eur(d.total) + '</td></tr></table>' +\n  (d.notas ? '<p><b>Notas:</b> ' + esc(d.notas) + '</p>' : '') +\n  '<div class=\"pie\">Documento generado automáticamente con n8n a partir de datos FICTICIOS. Empresa y clientes de demostración. ' +\n  (esFactura ? 'Factura para su envío a la gestoría.' : 'Presupuesto válido durante 30 días.') + '</div></body></html>';\nconst caption = titulo.charAt(0) + titulo.slice(1).toLowerCase() + ' ' + d.codigo + ' · ' + (c.nombre || '') + ' · Total ' + eur(d.total);\nreturn [{ json: { html, codigo: d.codigo, caption } }];"
+      },
+      "id": "91433314-f47c-466d-abc1-2510cb886d71",
+      "name": "Montar HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "html",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "index.html"
+        }
+      },
+      "id": "c63b155e-3788-47cc-bb8b-2e3d27daab8f",
+      "name": "HTML a archivo",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1220,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://gotenberg:3000/forms/chromium/convert/html",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "files",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "paperWidth",
+              "value": "8.27"
+            },
+            {
+              "name": "paperHeight",
+              "value": "11.7"
+            },
+            {
+              "name": "marginTop",
+              "value": "0"
+            },
+            {
+              "name": "marginBottom",
+              "value": "0"
+            },
+            {
+              "name": "marginLeft",
+              "value": "0"
+            },
+            {
+              "name": "marginRight",
+              "value": "0"
+            },
+            {
+              "name": "printBackground",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "6d161b6d-19dc-4a03-baad-94754e0b0f69",
+      "name": "Generar PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1460,
+        600
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendDocument",
+        "chatId": "={{ $('Preparar').first().json.chat_id }}",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "additionalFields": {
+          "caption": "={{ $('Montar HTML').first().json.caption }}",
+          "fileName": "={{ $('Montar HTML').first().json.codigo }}.pdf"
+        }
+      },
+      "id": "3f5ddfc8-e9f4-4273-b492-2801403abaa1",
+      "name": "Enviar PDF por Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1700,
+        600
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegramBot00001",
+          "name": "Telegram bot"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "const pdf = $('Generar PDF').first().json || {};\nconst errMsg = (j) => j.message || (j.error && (j.error.message || j.error.description)) || String(j.error);\nif (pdf.error) return [{ json: { ok: false, error: 'No se pudo generar el PDF: ' + errMsg(pdf) } }];\nconst tg = $input.first().json || {};\nconst codigo = $('Montar HTML').first().json.codigo;\nif (tg.error) return [{ json: { ok: false, error: 'El PDF ' + codigo + '.pdf se generó, pero no se pudo enviar por Telegram: ' + errMsg(tg) } }];\nreturn [{ json: { ok: true, mensaje: 'PDF ' + codigo + '.pdf enviado al chat.' } }];"
+      },
+      "id": "b07c07f1-6eef-403f-aa7d-fe583fe26add",
+      "name": "Resultado PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1940,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Demo 3 · Herramientas del asistente\nLas llama el agente (no se ejecuta solo).\n- **consultar**: SQL SELECT con el usuario `lector` (solo lectura, máx. 200 filas).\n- **crear_presupuesto / crear_factura / facturar_presupuesto / ver_documento**: funciones de la base de datos con el usuario `agente`; la numeración y los totales los calcula PostgreSQL.\n- **enviar_pdf**: HTML → PDF (Gotenberg) → Telegram.",
+        "height": 260,
+        "width": 520
+      },
+      "id": "208f72d5-0196-4968-9775-c6c287bb8a53",
+      "name": "Nota",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -40
+      ]
+    }
+  ],
+  "connections": {
+    "Entrada herramienta": {
+      "main": [
+        [
+          {
+            "node": "Preparar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar": {
+      "main": [
+        [
+          {
+            "node": "Ruta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ruta": {
+      "main": [
+        [
+          {
+            "node": "Consulta (solo lectura)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Documento (agente)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rechazo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Leer documento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consulta (solo lectura)": {
+      "main": [
+        [
+          {
+            "node": "Resultado consulta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Documento (agente)": {
+      "main": [
+        [
+          {
+            "node": "Resultado documento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer documento": {
+      "main": [
+        [
+          {
+            "node": "Montar HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar HTML": {
+      "main": [
+        [
+          {
+            "node": "HTML a archivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTML a archivo": {
+      "main": [
+        [
+          {
+            "node": "Generar PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generar PDF": {
+      "main": [
+        [
+          {
+            "node": "Enviar PDF por Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar PDF por Telegram": {
+      "main": [
+        [
+          {
+            "node": "Resultado PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Madrid",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "active": false
+}

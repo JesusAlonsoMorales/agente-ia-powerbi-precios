@@ -1,0 +1,974 @@
+{
+  "id": "demo3Asistente01",
+  "name": "Demo 3 - Asistente (agente IA)",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "chat_id",
+              "type": "any"
+            },
+            {
+              "name": "texto",
+              "type": "any"
+            },
+            {
+              "name": "nombre",
+              "type": "any"
+            }
+          ]
+        }
+      },
+      "id": "978714eb-d66e-4d4b-8234-7a0d66760094",
+      "name": "Entrada",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendChatAction",
+        "chatId": "={{ $json.chat_id }}",
+        "action": "typing"
+      },
+      "id": "7eb0b52b-fa4d-4fa5-8b01-8da61f68036d",
+      "name": "Escribiendo…",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegramBot00001",
+          "name": "Telegram bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ (() => { const h = ($('Leer historial').first().json.historial || []).filter(j => j && j.rol); const prev = h.length ? 'Conversación reciente con el usuario (solo contexto; las cifras y documentos vuelve a consultarlos con las herramientas):\\n' + h.map(j => (j.rol === 'usuario' ? 'Usuario: ' : 'Asistente: ') + j.texto).join('\\n') + '\\n\\nMensaje nuevo del usuario:\\n' : ''; return prev + $('Entrada').first().json.texto; })() }}",
+        "options": {
+          "systemMessage": "=Eres un asistente de datos y hablas por Telegram con su responsable. Puedes consultar las ventas y los documentos de Café & Co (empresa FICTICIA de demostración) y el estudio de precios de supermercados del Proyecto Júpiter. Hoy es {{ $now.setZone('Europe/Madrid').toFormat('cccc d LLLL yyyy', { locale: 'es' }) }} ({{ $now.setZone('Europe/Madrid').toFormat('yyyy-MM-dd') }}).\n\nQué puedes hacer:\n1) Responder preguntas sobre ventas, productos, clientes, presupuestos y facturas (herramienta consultar_datos).\n2) Crear presupuestos y facturas, convertir un presupuesto en factura, ver un documento y enviar su PDF.\n3) Responder preguntas sobre el estudio de precios de supermercados (Mercadona frente a Carrefour, Dia y Consum).\n\nReglas:\n- Todas las cifras salen de las herramientas. Nunca inventes datos ni calcules importes de cabeza: si necesitas sumas, totales o comparaciones, hazlas en SQL con consultar_datos.\n- En el primer mensaje de la conversación, preséntate en una frase como asistente de datos, sin nombrar ninguna empresa, y responde directamente a lo que te pregunten.\n- Responde breve, en español y en TEXTO PLANO: sin markdown, sin asteriscos, sin almohadillas ni tablas. Usa guiones para listas. Importes en formato español (1.234,56 €).\n- Antes de crear un presupuesto o una factura: identifica el cliente y los productos con consultar_datos, calcula con SQL la base, el IVA y el total estimados y muestra un resumen (cliente, líneas con cantidad y precio, base, IVA y total) terminando con \"¿Lo creo?\". Solo si el usuario responde que sí (sí, ok, adelante, confirmo...), llama a crear_presupuesto o crear_factura. Haz lo mismo antes de facturar_presupuesto. Si el usuario cambia algo, vuelve a mostrar el resumen.\n- Después de crear un documento, llama a enviar_pdf con su código y confirma el número y el total que devolvió la herramienta (no los del resumen previo).\n- Si una herramienta devuelve un error, explícalo con tus palabras y pide lo que falte. No reintentes con datos inventados.\n- Si un cliente no existe, dilo y muestra los parecidos; no puedes dar de alta clientes.\n- No muestres SQL, nombres de tablas ni detalles internos salvo que te lo pidan.\n\nDatos (PostgreSQL):\n- demo.ventas(fecha, producto_id, canal_id, region_id, unidades, precio_unitario, descuento_pct, importe_neto): ventas de la tienda (importes sin IVA). Contiene también fechas FUTURAS simuladas hasta 2028: para ventas reales filtra SIEMPRE fecha <= current_date.\n- demo.productos(producto_id, nombre, categoria, precio, coste): catálogo; precio sin IVA.\n- demo.canales(canal_id, canal) y demo.regiones(region_id, region).\n- docs.clientes(cliente_id, nombre, nif, email, direccion, ciudad): clientes de empresa para presupuestos y facturas.\n- docs.v_documentos(codigo, tipo, fecha, fecha_limite, estado, cliente, base, cuota_iva, total): presupuestos (P-AAAA-NNNN) y facturas (F-AAAA-NNNN). estado: emitido, facturado o anulado.\n\nIVA: productos de categoría Accesorios al 21 % (pon \"iva_pct\": 21 en la línea); resto del catálogo al 10 % (valor por defecto). Conceptos libres (portes, servicios) al 21 % salvo que el usuario diga otra cosa.\nFormato de líneas (JSON): producto del catálogo {\"producto_id\": 1, \"cantidad\": 10, \"descuento_pct\": 5}; concepto libre {\"descripcion\": \"Portes\", \"cantidad\": 1, \"precio_unitario\": 15, \"iva_pct\": 21}.\n\nEstudio de precios de supermercados (Proyecto Júpiter, datos reales de un proyecto de análisis; solo lectura, herramienta consultar_datos):\n- precios.v_kpi_cadena(cadena, indice, pares_categoria_unidad): índice de precio mediano de cada cadena frente a Mercadona = 100 (124 = un 24 % más cara que Mercadona).\n- precios.v_indice_categoria(cadena, categoria, indice, detalle_unidades, filas): índice por categoría. Las categorías están en MAYÚSCULAS y sin tildes (p. ej. 'HUEVOS, LECHE Y MANTEQUILLA', 'CACAO, CAFE E INFUSIONES'): busca con ILIKE '%leche%'.\n- precios.v_indice_unidad(cadena, categoria, unidad_base, filas, mediana, mediana_mercadona, indice): detalle por unidad (kg, l, ud).\n- precios.v_mediana_unidad(cadena, categoria, unidad_base, filas, mediana, peso_unidad): precio mediano en €/kg, €/l o €/ud en septiembre, también de Mercadona.\n- precios.v_dinamica(cadena, productos_en_ambos, suben, bajan, pct_cambian, pct_suben, pct_bajan, subida_tipica, bajada_tipica): cambios del scrapeo anterior (julio/agosto) a septiembre; los pct y las típicas son proporciones (0.126 = 12,6 %). Consum no tiene scrapeo anterior.\n- precios.v_altas_bajas_mercadona(nuevos, retirados): productos nuevos y retirados de Mercadona entre julio y septiembre.\n- precios.v_cesta_tipica(cadena, productos, coste_tipica, coste_marca_blanca, coste_minimo, productos_mas_barata, indice): cesta de 29 productos básicos, 1 unidad de cada.\n- precios.cesta(tipo, pasillo, unidad, id_supermercado, precio_tipica, precio_marca_blanca, precio_minimo): precio de cada producto de esa cesta; id_supermercado M1 = Mercadona, M2 = Carrefour, M3 = Dia, M4 = Consum.\n- precios.v_cesta_eatgo(cadena, cobertura, coste_cesta_comun, indice): cesta según una muestra de compras; da solo estas cifras agregadas.\nReglas de precios: usa siempre estas vistas, que comparan dentro de la misma unidad (nunca mezcles €/kg con €/ud); di el índice y qué significa frente a Mercadona; si una cadena no tiene muestra en una categoría, dilo.\n",
+          "maxIterations": 12
+        }
+      },
+      "id": "027b0831-7a17-4c55-900b-f8d476ddd754",
+      "name": "Agente",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        460,
+        0
+      ],
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "claude-sonnet-5-5"
+        },
+        "options": {
+          "maxTokensToSample": 4096,
+          "promptCaching": "5m"
+        }
+      },
+      "id": "b774e8af-719e-4f69-98db-3e4ebe60afe6",
+      "name": "Claude",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.6,
+      "position": [
+        300,
+        260
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "anthropicModel01",
+          "name": "Anthropic (modelo agente)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "description": "Ejecuta UNA consulta SQL SELECT de PostgreSQL de solo lectura y devuelve hasta 200 filas. Úsala para ventas, catálogo de productos, clientes, presupuestos y facturas existentes, y para calcular importes de un resumen antes de crear un documento.",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "demo3Herramient1",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "accion": "consultar",
+            "sql": "={{ $fromAI('sql', `Consulta SQL SELECT completa de PostgreSQL, una sola sentencia`, 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "accion",
+              "displayName": "accion",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "chat_id",
+              "displayName": "chat_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "sql",
+              "displayName": "sql",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "cliente",
+              "displayName": "cliente",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "lineas",
+              "displayName": "lineas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "notas",
+              "displayName": "notas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "codigo",
+              "displayName": "codigo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        }
+      },
+      "id": "424577d3-2ce3-4e9c-9a71-4dc8ed224133",
+      "name": "consultar_datos",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        580,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Crea un presupuesto en firme con número correlativo y devuelve el documento con sus totales. Úsala SOLO después de que el usuario haya confirmado con un sí el resumen.",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "demo3Herramient1",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "accion": "crear_presupuesto",
+            "cliente": "={{ $fromAI('cliente', `Nombre, NIF o id del cliente`, 'string') }}",
+            "lineas": "={{ $fromAI('lineas', `Lista JSON de líneas. Catálogo: {\"producto_id\":1,\"cantidad\":10,\"descuento_pct\":5,\"iva_pct\":21}. Concepto libre: {\"descripcion\":\"Portes\",\"cantidad\":1,\"precio_unitario\":15,\"iva_pct\":21}`, 'string') }}",
+            "notas": "={{ $fromAI('notas', `Notas opcionales del documento; cadena vacía si no hay`, 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "accion",
+              "displayName": "accion",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "chat_id",
+              "displayName": "chat_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "sql",
+              "displayName": "sql",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "cliente",
+              "displayName": "cliente",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "lineas",
+              "displayName": "lineas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "notas",
+              "displayName": "notas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "codigo",
+              "displayName": "codigo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        }
+      },
+      "id": "0b6c1fa9-8e56-4b33-bc33-a93bb40669e3",
+      "name": "crear_presupuesto",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Crea una factura en firme con número correlativo (sin presupuesto previo) y devuelve el documento con sus totales. Úsala SOLO después de que el usuario haya confirmado con un sí el resumen.",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "demo3Herramient1",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "accion": "crear_factura",
+            "cliente": "={{ $fromAI('cliente', `Nombre, NIF o id del cliente`, 'string') }}",
+            "lineas": "={{ $fromAI('lineas', `Lista JSON de líneas. Catálogo: {\"producto_id\":1,\"cantidad\":10,\"descuento_pct\":5,\"iva_pct\":21}. Concepto libre: {\"descripcion\":\"Portes\",\"cantidad\":1,\"precio_unitario\":15,\"iva_pct\":21}`, 'string') }}",
+            "notas": "={{ $fromAI('notas', `Notas opcionales del documento; cadena vacía si no hay`, 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "accion",
+              "displayName": "accion",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "chat_id",
+              "displayName": "chat_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "sql",
+              "displayName": "sql",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "cliente",
+              "displayName": "cliente",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "lineas",
+              "displayName": "lineas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "notas",
+              "displayName": "notas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "codigo",
+              "displayName": "codigo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        }
+      },
+      "id": "eb784eb0-92f0-4671-8c64-9da5a9e43f79",
+      "name": "crear_factura",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        860,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Convierte un presupuesto emitido en factura (copia sus líneas) y marca el presupuesto como facturado. Úsala SOLO tras la confirmación del usuario.",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "demo3Herramient1",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "accion": "facturar_presupuesto",
+            "codigo": "={{ $fromAI('codigo', `Código del presupuesto, p. ej. P-2026-0001`, 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "accion",
+              "displayName": "accion",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "chat_id",
+              "displayName": "chat_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "sql",
+              "displayName": "sql",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "cliente",
+              "displayName": "cliente",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "lineas",
+              "displayName": "lineas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "notas",
+              "displayName": "notas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "codigo",
+              "displayName": "codigo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        }
+      },
+      "id": "0c30ea3a-ed97-47e3-8f1c-88db6ce1da1b",
+      "name": "facturar_presupuesto",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1000,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Devuelve el detalle de un presupuesto o factura (cliente, líneas, totales, estado).",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "demo3Herramient1",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "accion": "ver_documento",
+            "codigo": "={{ $fromAI('codigo', `Código del documento, p. ej. F-2026-0001`, 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "accion",
+              "displayName": "accion",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "chat_id",
+              "displayName": "chat_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "sql",
+              "displayName": "sql",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "cliente",
+              "displayName": "cliente",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "lineas",
+              "displayName": "lineas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "notas",
+              "displayName": "notas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "codigo",
+              "displayName": "codigo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        }
+      },
+      "id": "1c422da3-61da-460f-8ae8-0655954d1c05",
+      "name": "ver_documento",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1140,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "description": "Genera el PDF de un presupuesto o factura y lo envía a este chat de Telegram.",
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "demo3Herramient1",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "accion": "enviar_pdf",
+            "chat_id": "={{ $('Entrada').first().json.chat_id }}",
+            "codigo": "={{ $fromAI('codigo', `Código del documento, p. ej. P-2026-0001`, 'string') }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "accion",
+              "displayName": "accion",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "chat_id",
+              "displayName": "chat_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "sql",
+              "displayName": "sql",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "cliente",
+              "displayName": "cliente",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "lineas",
+              "displayName": "lineas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "notas",
+              "displayName": "notas",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "codigo",
+              "displayName": "codigo",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        }
+      },
+      "id": "7dc6794f-25a4-4bd4-9054-5aa0602280f7",
+      "name": "enviar_pdf",
+      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+      "typeVersion": 2.2,
+      "position": [
+        1280,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Entrada').first().json.chat_id }}",
+        "text": "={{ ($('Agente').first().json.output || 'Lo siento, he tenido un problema procesando tu mensaje. Inténtalo de nuevo en unos segundos.').slice(0, 4000) }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "35bf773a-4336-48ad-ab8b-46a1f5d843b8",
+      "name": "Responder",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        860,
+        0
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegramBot00001",
+          "name": "Telegram bot"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT coalesce(json_agg(json_build_object('rol', rol, 'texto', texto) ORDER BY id), '[]'::json) AS historial FROM (SELECT id, rol, texto FROM docs.chat_historial WHERE chat_id = $1 ORDER BY id DESC LIMIT 8) h",
+        "options": {
+          "queryReplacement": "={{ [String($('Entrada').first().json.chat_id)] }}"
+        }
+      },
+      "id": "7420c262-cd52-400b-9fc3-53eaca0922d6",
+      "name": "Leer historial",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        340,
+        -160
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgAgenteDemo0001",
+          "name": "Postgres agente"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO docs.chat_historial (chat_id, rol, texto) VALUES ($1, 'usuario', $2), ($1, 'asistente', $3)",
+        "options": {
+          "queryReplacement": "={{ [String($('Entrada').first().json.chat_id), String($('Entrada').first().json.texto || ''), String($('Agente').first().json.output || '(sin respuesta por un error)')] }}"
+        }
+      },
+      "id": "dc15d9f2-688a-481c-a6ec-e9f789681b71",
+      "name": "Guardar historial",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1080,
+        -160
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgAgenteDemo0001",
+          "name": "Postgres agente"
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const a = $('Agente').first().json;\nreturn [{ json: { respuesta: a.output || null, error_agente: a.error || null, envio_error: $('Responder').first().json.error || null } }];"
+      },
+      "id": "ff58dd2b-8e04-4823-86c6-4f99c064c3c1",
+      "name": "Fin",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Demo 3 · Asistente de Telegram\nRecibe cada mensaje desde \"Demo 3 - Telegram (recepción)\".\n- **Claude** decide qué hacer y responde.\n- **Historial**: últimos 8 mensajes por chat (solo texto, tabla docs.chat_historial).\n- Herramientas → workflow \"Demo 3 - Herramientas del asistente\".\n- Pide confirmación antes de crear presupuestos o facturas.",
+        "height": 220,
+        "width": 460
+      },
+      "id": "95190f93-46d7-4f95-99ad-7fcea15fc34a",
+      "name": "Nota",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -280
+      ]
+    }
+  ],
+  "connections": {
+    "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Escribiendo…",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escribiendo…": {
+      "main": [
+        [
+          {
+            "node": "Leer historial",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer historial": {
+      "main": [
+        [
+          {
+            "node": "Agente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Agente": {
+      "main": [
+        [
+          {
+            "node": "Responder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Responder": {
+      "main": [
+        [
+          {
+            "node": "Guardar historial",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar historial": {
+      "main": [
+        [
+          {
+            "node": "Fin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Agente",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "consultar_datos": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agente",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "crear_presupuesto": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agente",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "crear_factura": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agente",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "facturar_presupuesto": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agente",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ver_documento": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agente",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "enviar_pdf": {
+      "ai_tool": [
+        [
+          {
+            "node": "Agente",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Madrid",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "active": false
+}

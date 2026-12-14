@@ -1,0 +1,16 @@
+# Secretos y configuración local
+.env
+*.env.local
+anthropic_api_key*
+gmail_app_password*
+telegram_token*
+
+# Datos del proyecto (no se publican)
+datos/
+*.csv
+*.pbix
+*.log
+
+# Sistema
+Thumbs.db
+.DS_Store

@@ -1,0 +1,51 @@
+# n8n local para desarrollo de demos (no usar tal cual en producción)
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"   # solo accesible desde tu PC
+    environment:
+      - GENERIC_TIMEZONE=Europe/Madrid
+      - TZ=Europe/Madrid
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - N8N_DIAGNOSTICS_ENABLED=false
+      # Retención corta de ejecuciones (buena práctica RGPD aunque aquí solo haya datos sintéticos)
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=168
+      # Demo 3 (bot de Telegram): el token y el chat autorizado se leen de .env, nunca del workflow.
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      - datos_demo
+
+  # Base de datos PostgreSQL para los datos sintéticos de las demos (ventas, facturas)
+  datos_demo:
+    image: postgres:16
+    container_name: datos_demo
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"   # para conectarte desde Python, DBeaver o Power BI
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      # Copia local (solo lectura) de los CSV del Proyecto Júpiter, la rellena powerbi\copiar_datos.ps1
+      - ./powerbi/datos:/datos_jupiter:ro
+
+  # Conversor HTML -> PDF para presupuestos y facturas (demo 3). Sin puertos publicados:
+  # solo n8n lo usa, dentro de la red de Docker, en http://gotenberg:3000
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    container_name: gotenberg
+    restart: unless-stopped
+
+volumes:
+  n8n_data:
+  pg_data:

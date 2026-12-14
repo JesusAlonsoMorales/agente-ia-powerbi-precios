@@ -1,0 +1,900 @@
+{
+  "id": "preciosJupiter01",
+  "name": "Precios Júpiter - Informe automático",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Madrid"
+  },
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "605e53b8-c59f-4697-bf05-44a0f5fe6fc9",
+      "name": "Probar ahora (envía siempre)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "2659edfe-a957-4aac-9aa3-62e0e98d2614",
+      "name": "Cada día 8:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { forzar: true } }];"
+      },
+      "id": "eab27ee3-65d2-4158-930e-896c7caf6918",
+      "name": "Forzar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { forzar: false } }];"
+      },
+      "id": "a75b72dd-3840-475b-8cb2-f538be979960",
+      "name": "Solo si hay cambios",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT precios.recargar($1::boolean) AS r",
+        "options": {
+          "queryReplacement": "={{ [$json.forzar] }}"
+        }
+      },
+      "id": "290fc545-d542-4bb0-a58f-30516b235cad",
+      "name": "Recargar si cambian los CSV",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        460,
+        110
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgAgenteDemo0001",
+          "name": "Postgres agente"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "08f49162-9309-4e4d-84e4-95ff7ce5cf3e",
+              "leftValue": "={{ $json.r.cambiado }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "35cb6567-3c04-4ae6-921d-0221c9fec4c7",
+      "name": "¿Datos nuevos?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        700,
+        110
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT precios.resumen() AS d",
+        "options": {}
+      },
+      "id": "07ce689b-0646-4004-bb48-600fb0fcd34f",
+      "name": "Medidas (solo lectura)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        940,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgDemoLector0001",
+          "name": "Postgres demo (lector)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Comprueba que las cifras sean posibles antes de redactar nada y prepara el texto para Claude (solo agregados).\nconst d = $input.first().json.d || {};\nconst avisos = [];\nconst kpi = d.kpi_cadena || [];\nconst din = d.dinamica || [];\nif (kpi.length < 3) avisos.push('Faltan índices por cadena (' + kpi.length + ' de 3).');\nfor (const k of kpi) if (!(k.indice >= 50 && k.indice <= 400)) avisos.push('Índice imposible para ' + k.cadena + ': ' + k.indice);\nfor (const x of din) {\n  for (const c of ['pct_cambian', 'pct_suben', 'pct_bajan']) if (!(x[c] >= 0 && x[c] <= 1)) avisos.push(c + ' imposible en ' + x.cadena + ': ' + x[c]);\n  if (x.subida_tipica > 1 || x.bajada_tipica > 1) avisos.push('Variación típica imposible en ' + x.cadena);\n}\n// Índices por categoría: se descartan los fuera de rango (no se comunican, se avisan).\nconst cats = d.indice_categoria || [];\nconst validas = cats.filter((c) => c.indice >= 30 && c.indice <= 500);\nconst descartadas = cats.filter((c) => !(c.indice >= 30 && c.indice <= 500));\nfor (const c of descartadas) avisos.push('Índice por categoría descartado por improbable: ' + c.cadena + ' · ' + c.categoria + ' = ' + c.indice);\nconst porCadena = {};\nfor (const c of validas) (porCadena[c.cadena] = porCadena[c.cadena] || []).push(c);\nconst extremos = Object.entries(porCadena).map(([cadena, l]) => {\n  const ord = [...l].sort((a, b) => a.indice - b.indice);\n  return { cadena, mas_baratas_que_mercadona_o_cercanas: ord.slice(0, 3), mas_caras: ord.slice(-4).reverse() };\n});\nconst bloqueante = kpi.length < 3 || avisos.some((a) => a.includes('imposible'));\nconst datos = { kpi_cadena: kpi, dinamica_julio_septiembre: din, mercadona_altas_bajas: d.mercadona_altas_bajas, categorias_extremas: extremos };\nconst prompt_ia = 'Eres analista de precios de un equipo que compara Mercadona con Carrefour, Dia y Consum. ' +\n  'Escribe en español entre 3 y 5 hallazgos clave a partir SOLO de estos datos agregados (JSON). Reglas:\\n' +\n  '- Usa únicamente cifras que aparezcan en los datos; no inventes causas ni datos externos.\\n' +\n  '- kpi_cadena.indice es el índice MEDIANO de la cadena. En categorias_extremas, las listas están ordenadas: la primera de mas_baratas_que_mercadona_o_cercanas es la de menor índice; cítala así.\\n' +\n  '- Índice: Mercadona = 100; 124 significa un 24 % más caro que Mercadona. Los índices comparan siempre dentro de la misma unidad (€/kg, €/l o €/ud).\\n' +\n  '- dinamica_julio_septiembre solo incluye las cadenas que aparecen en ella; no compares con cadenas ausentes. Redondea porcentajes a un decimal.\\n' +\n  '- pct_* y subida/bajada_tipica son proporciones (0.126 = 12,6 %). La dinámica compara el scrapeo anterior (julio/agosto) con septiembre.\\n' +\n  '- Formato: una línea por hallazgo, empezando por \"- \" y con un título corto en negrita con **, seguido de 1-2 frases. Sin introducción ni despedida.\\n' +\n  (descartadas.length ? '- Algunos índices se han descartado por improbables; no los menciones como hallazgos.\\n' : '') +\n  '\\nDatos:\\n' + JSON.stringify(datos);\nreturn [{ json: { prompt_ia, avisos, bloqueante, kpi, din, altas: d.mercadona_altas_bajas || {}, carga: d.ultima_carga || {}, extremos } }];"
+      },
+      "id": "5d8dc82a-70f3-46bf-b2a0-d63a05022797",
+      "name": "Validar cifras",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4aa5a618-6b3c-4bfe-878a-94e5bc2d89ba",
+              "leftValue": "={{ $json.bloqueante }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "d7893330-994a-4844-8fb1-7c920db73e26",
+      "name": "¿Cifras correctas?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1380,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2026-10-21"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'claude-haiku-5-5', max_tokens: 4000, messages: [{ role: 'user', content: $json.prompt_ia }] }) }}",
+        "options": {}
+      },
+      "id": "a8d35b39-1932-468a-93f8-3bd7bb978eb5",
+      "name": "Redactar con Claude",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "anthropicApi0001",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Monta el email (HTML compatible con Gmail) con las tablas verificadas y el texto de Claude.\n// Colores desde el punto de vista de Mercadona (referencia = 100): verde = favorable, rojo = desfavorable; siempre con ▲▼.\nconst r = $input.first().json;\nconst v = $('Validar cifras').first().json;\nif (r.stop_reason === 'refusal') throw new Error('Claude rechazó la petición');\nconst texto = (r.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\\n').trim();\nif (!texto) throw new Error('Respuesta de Claude sin texto (stop_reason: ' + r.stop_reason + ')');\nconst esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst pct = (x) => (x * 100).toFixed(1).replace('.', ',') + ' %';\nconst VERDE = '#15803d', ROJO = '#b91c1c', BG_V = '#ecfdf3', BG_R = '#fef2f2';\n// bueno: true (verde) / false (rojo) / null (neutro)\nconst marca = (txt, bueno, flecha) => bueno === null ? txt :\n  '<span style=\"color:' + (bueno ? VERDE : ROJO) + ';font-weight:bold\">' + (flecha ? flecha + ' ' : '') + txt + '</span>';\nconst hallazgos = texto.split('\\n').map((l) => l.trim()).filter((l) => l.startsWith('- '))\n  .map((l) => '<li style=\"margin:0 0 10px\">' + esc(l.slice(2)).replace(/\\*\\*(.+?)\\*\\*/g, '<b>$1</b>') + '</li>').join('');\nconst td = 'style=\"padding:6px 10px;border-bottom:1px solid #e5e7eb\"';\nconst tdr = 'style=\"padding:6px 10px;border-bottom:1px solid #e5e7eb;text-align:right\"';\nconst tdc = (bueno) => 'style=\"padding:6px 10px;border-bottom:1px solid #e5e7eb;text-align:right;background:' + (bueno === null ? '#fff' : bueno ? BG_V : BG_R) + '\"';\nconst th = 'style=\"padding:6px 10px;background:#f3f4f6;text-align:left;font-size:12px;color:#374151\"';\n// Índice de la competencia: > 100 = la competencia es más cara (bueno para Mercadona).\nconst celdaIndice = (i) => { const b = i === 100 ? null : i > 100; return '<td ' + tdc(b) + '>' + marca('<b>' + i + '</b>', b, i > 100 ? '▲' : i < 100 ? '▼' : '') + '</td>'; };\nconst filasKpi = v.kpi.map((k) => {\n  const b = k.indice === 100 ? null : k.indice > 100;\n  const dif = k.indice - 100;\n  return '<tr><td ' + td + '>' + esc(k.cadena) + '</td>' + celdaIndice(k.indice) + '<td ' + tdc(b) + '>' +\n    marca((dif >= 0 ? '+' : '') + dif + ' % ' + (dif >= 0 ? 'más cara' : 'más barata'), b) + '</td></tr>';\n}).join('');\n// Dinámica: subidas de Mercadona = rojo, bajadas = verde; en la competencia, al revés.\nconst filasDin = v.din.map((x) => {\n  const esM = x.cadena === 'Mercadona';\n  const sube = (txt) => '<td ' + tdc(!esM) + '>' + marca(txt, !esM, '▲') + '</td>';\n  const baja = (txt) => '<td ' + tdc(esM) + '>' + marca(txt, esM, '▼') + '</td>';\n  return '<tr><td ' + td + '><b>' + esc(x.cadena) + '</b></td><td ' + tdr + '>' + x.productos_en_ambos.toLocaleString('es-ES') +\n    '</td><td ' + tdr + '>' + pct(x.pct_cambian) + '</td>' + sube(pct(x.pct_suben)) + baja(pct(x.pct_bajan)) +\n    sube('+' + pct(x.subida_tipica)) + baja('−' + pct(x.bajada_tipica)) + '</tr>';\n}).join('');\n// Categorías: dónde gana y dónde pierde Mercadona frente a cada cadena.\nconst filasCat = (v.extremos || []).map((e) => {\n  const lista = (l) => l.map((c) => marca(esc(c.categoria.charAt(0) + c.categoria.slice(1).toLowerCase()) + ' ' + c.indice, c.indice === 100 ? null : c.indice > 100, c.indice > 100 ? '▲' : c.indice < 100 ? '▼' : '')).join('<br>');\n  return '<tr><td ' + td + ' valign=\"top\"><b>' + esc(e.cadena) + '</b></td><td ' + td + ' valign=\"top\">' + lista(e.mas_caras) + '</td><td ' + td + ' valign=\"top\">' + lista(e.mas_baratas_que_mercadona_o_cercanas) + '</td></tr>';\n}).join('');\nconst leyenda = '<div style=\"font-size:12px;color:#374151;margin:6px 0 4px\">Leyenda (punto de vista de Mercadona, índice Mercadona = 100): ' +\n  marca('verde = favorable', true, '') + ' · ' + marca('rojo = desfavorable', false, '') + ' · ▲ sube / más caro · ▼ baja / más barato.</div>';\nconst avisos = v.avisos.length ? '<div style=\"background:#fff7ed;border:1px solid #fdba74;padding:10px 14px;margin:16px 0;font-size:13px\"><b>Avisos de calidad del dato</b><br>' + v.avisos.map(esc).join('<br>') + '</div>' : '';\nconst fechaCarga = v.carga.fecha ? new Date(v.carga.fecha).toLocaleString('es-ES', { timeZone: 'Europe/Madrid' }) : '';\nconst altas = v.altas || {};\nconst html_final = '<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:720px;margin:auto;color:#111827\">' +\n  '<h2 style=\"margin:0 0 4px\">Informe de precios · Proyecto Júpiter</h2>' +\n  '<div style=\"color:#6b7280;font-size:13px;margin-bottom:16px\">Mercadona frente a Carrefour, Dia y Consum · datos cargados el ' + esc(fechaCarga) + '</div>' +\n  '<h3 style=\"font-size:15px\">Hallazgos clave</h3><ul style=\"padding-left:18px;font-size:14px;line-height:1.5\">' + hallazgos + '</ul>' + avisos + leyenda +\n  '<h3 style=\"font-size:15px\">Índice de precio (Mercadona = 100)</h3><table style=\"border-collapse:collapse;font-size:13px\"><tr><th ' + th + '>Cadena</th><th ' + th + '>Índice</th><th ' + th + '>Frente a Mercadona</th></tr>' + filasKpi + '</table>' +\n  '<h3 style=\"font-size:15px\">Dónde gana y dónde pierde Mercadona (índice por categoría)</h3><table style=\"border-collapse:collapse;font-size:13px\"><tr><th ' + th + '>Cadena</th><th ' + th + '>Más caras que Mercadona</th><th ' + th + '>Más cercanas a Mercadona</th></tr>' + filasCat + '</table>' +\n  '<h3 style=\"font-size:15px\">Cambios de precio (scrapeo anterior → septiembre)</h3><table style=\"border-collapse:collapse;font-size:13px\"><tr><th ' + th + '>Cadena</th><th ' + th + '>Productos</th><th ' + th + '>Cambian</th><th ' + th + '>Suben</th><th ' + th + '>Bajan</th><th ' + th + '>Subida típica</th><th ' + th + '>Bajada típica</th></tr>' + filasDin + '</table>' +\n  '<p style=\"font-size:13px\">Mercadona: ' + (altas.nuevos ?? '–') + ' productos nuevos y ' + (altas.retirados ?? '–') + ' retirados.</p>' +\n  '<p style=\"font-size:11px;color:#6b7280;border-top:1px solid #e5e7eb;padding-top:8px\">Generado automáticamente con n8n a partir de una copia de solo lectura de los CSV del proyecto. Las tablas salen directamente de la base de datos; el texto de hallazgos lo redacta Claude con esas mismas cifras. Índices calculados dentro de cada unidad (€/kg, €/l, €/ud).</p></div>';\nconst asunto = 'Informe de precios Júpiter · Dia ' + (v.kpi.find((k) => k.cadena === 'Dia') || {}).indice + ' · Consum ' + (v.kpi.find((k) => k.cadena === 'Consum') || {}).indice + ' · Carrefour ' + (v.kpi.find((k) => k.cadena === 'Carrefour') || {}).indice;\nreturn [{ json: { asunto, html_final, hallazgos_texto: texto } }];"
+      },
+      "id": "405001ab-c744-4899-b946-c513315c52f2",
+      "name": "Informe final",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1820,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "Informe Precios Júpiter <tu_email@ejemplo.com>",
+        "toEmail": "tu_email@ejemplo.com",
+        "subject": "={{ $('Informe final').first().json.asunto }}",
+        "html": "={{ $('Informe final').first().json.html_final }}",
+        "options": {
+          "appendAttribution": false,
+          "attachments": "data"
+        }
+      },
+      "id": "61a104d7-272f-478c-b7fe-bf52561466bf",
+      "name": "Enviar por Gmail",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2920,
+        620
+      ],
+      "webhookId": "1069ee22-7008-4e14-b745-c28e30a68d4e",
+      "credentials": {
+        "smtp": {
+          "id": "gmailSmtpDemo001",
+          "name": "Gmail SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "Informe Precios Júpiter <tu_email@ejemplo.com>",
+        "toEmail": "tu_email@ejemplo.com",
+        "subject": "Informe de precios Júpiter: NO enviado por cifras imposibles",
+        "html": "={{ '<p>He cargado datos nuevos, pero no envío el informe porque hay cifras imposibles:</p><ul><li>' + $json.avisos.join('</li><li>') + '</li></ul>' }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "58d3ac73-7708-4190-bf89-472d9b0f1ef7",
+      "name": "Avisar del problema",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1600,
+        220
+      ],
+      "webhookId": "011aea9a-cd25-4fc5-8339-78ed0ab71fb8",
+      "credentials": {
+        "smtp": {
+          "id": "gmailSmtpDemo001",
+          "name": "Gmail SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT precios.cesta() AS c",
+        "options": {}
+      },
+      "id": "eb61cea8-fb8c-4f9c-b1d5-66f53f8b1cfe",
+      "name": "Cesta (solo lectura)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        940,
+        480
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgDemoLector0001",
+          "name": "Postgres demo (lector)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Cesta Eat&Go: valida cifras y prepara el texto para Claude (solo agregados: nunca compras ni clientes individuales).\nconst c = $input.first().json.c || {};\nconst avisos = [];\nconst por = c.eatgo_por_cadena || [], tip = c.cesta_tipica || [];\nif (por.length !== 4) avisos.push('La cesta Eat&Go no tiene las 4 cadenas (' + por.length + ').');\nif (tip.length !== 4) avisos.push('La cesta típica no tiene las 4 cadenas (' + tip.length + ').');\nfor (const x of por) {\n  if (!(x.cobertura >= 0 && x.cobertura <= 1)) avisos.push('Cobertura imposible en ' + x.cadena + ': ' + x.cobertura);\n  if (!(x.indice >= 30 && x.indice <= 400)) avisos.push('Índice de cesta imposible en ' + x.cadena + ': ' + x.indice);\n  if (!(x.coste_cesta_comun > 0)) avisos.push('Coste de cesta imposible en ' + x.cadena + ': ' + x.coste_cesta_comun);\n}\nfor (const t of tip) if (!(t.coste_tipica > 0 && t.coste_minimo <= t.coste_tipica)) avisos.push('Cesta típica incoherente en ' + t.cadena);\nconst bloqueante = avisos.length > 0;\nconst m = c.muestra || {};\nconst datos = { muestra: { compras: m.compras, productos_distintos: m.productos, cadenas_y_fechas: (m.desde || '') + ' a ' + (m.hasta || '') },\n  cesta_eatgo_por_cadena: por.map((x) => ({ cadena: x.cadena, indice: x.indice, coste_cesta_comun: x.coste_cesta_comun, cobertura_pct: Math.round(x.cobertura * 1000) / 10 })), lineas_cesta_eatgo: c.eatgo_lineas, cesta_tipica_29_productos: tip };\nconst prompt_ia = 'Eres analista de precios. Compara el coste de dos cestas de la compra en Mercadona, Carrefour, Dia y Consum. Escribe en español entre 3 y 4 hallazgos clave usando SOLO estos datos agregados (JSON). Reglas:\\n' +\n  '- Cesta Eat&Go: mezcla de categorías según una muestra de compras (pesos = proporción de compras). coste_cesta_comun = euros por cada 100 compras, comprando 1 unidad de referencia (kg, l o ud) a precio mediano de septiembre, solo con líneas que tienen precio en las 4 cadenas. indice: Mercadona = 100. cobertura_pct = % de la cesta con precio comparable en esa cadena (ya en porcentaje).\\n' +\n  '- Cesta típica: 29 productos básicos, 1 unidad de cada uno; coste_tipica, coste_marca_blanca y coste_minimo en euros; productos_mas_barata = en cuántos productos esa cadena tiene el precio típico más bajo (puede haber empates).\\n' +\n  '- No inventes causas ni datos externos. Redondea porcentajes a un decimal. Menciona si la cobertura de alguna cadena limita la comparación.\\n' +\n  '- Formato: una línea por hallazgo, empezando por \"- \" con un título corto en negrita con **, seguido de 1-2 frases. Sin introducción ni despedida.\\n\\nDatos:\\n' + JSON.stringify(datos);\nreturn [{ json: { prompt_ia, avisos, bloqueante, por, tip, muestra: m } }];"
+      },
+      "id": "1ac7bfa4-38bc-4a85-bbc9-78a6570f52bd",
+      "name": "Validar cesta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7def695e-e1af-45df-9365-367a54548c81",
+              "leftValue": "={{ $json.bloqueante }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "f5a5da2b-9b8e-4eb6-a032-aefa1de3749f",
+      "name": "¿Cesta correcta?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1380,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2026-10-21"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'claude-haiku-5-5', max_tokens: 4000, messages: [{ role: 'user', content: $json.prompt_ia }] }) }}",
+        "options": {}
+      },
+      "id": "fdb7d8c4-121c-42bd-9cc5-a4bc4f272c11",
+      "name": "Redactar cesta con Claude",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1600,
+        400
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "anthropicApi0001",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Email de la cesta: tablas verificadas + texto de Claude. Verde = favorable para Mercadona, rojo = desfavorable, con ▲▼.\nconst r = $input.first().json;\nconst v = $('Validar cesta').first().json;\nif (r.stop_reason === 'refusal') throw new Error('Claude rechazó la petición');\nconst texto = (r.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\\n').trim();\nif (!texto) throw new Error('Respuesta de Claude sin texto (stop_reason: ' + r.stop_reason + ')');\nconst esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst eur = (x) => Number(x).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';\nconst pct = (x) => (x * 100).toFixed(1).replace('.', ',') + ' %';\nconst VERDE = '#15803d', ROJO = '#b91c1c', BG_V = '#ecfdf3', BG_R = '#fef2f2';\nconst td = 'style=\"padding:6px 10px;border-bottom:1px solid #e5e7eb\"';\nconst tdr = 'style=\"padding:6px 10px;border-bottom:1px solid #e5e7eb;text-align:right\"';\nconst th = 'style=\"padding:6px 10px;background:#f3f4f6;text-align:left;font-size:12px;color:#374151\"';\nconst celda = (txt, bueno) => '<td style=\"padding:6px 10px;border-bottom:1px solid #e5e7eb;text-align:right;background:' + (bueno === null ? '#fff' : bueno ? BG_V : BG_R) + '\">' +\n  (bueno === null ? txt : '<span style=\"color:' + (bueno ? VERDE : ROJO) + ';font-weight:bold\">' + txt + '</span>') + '</td>';\nconst idx = (i, esM) => { if (esM || i === 100) return celda('<b>100</b>', null); const d = i - 100; return celda((d > 0 ? '▲ +' : '▼ ') + d + ' %', d > 0); };\nconst hallazgos = texto.split('\\n').map((l) => l.trim()).filter((l) => l.startsWith('- '))\n  .map((l) => '<li style=\"margin:0 0 10px\">' + esc(l.slice(2)).replace(/\\*\\*(.+?)\\*\\*/g, '<b>$1</b>') + '</li>').join('');\nconst filasE = v.por.map((x) => '<tr><td ' + td + '><b>' + esc(x.cadena) + '</b></td><td ' + tdr + '>' + eur(x.coste_cesta_comun) + '</td>' + idx(x.indice, x.cadena === 'Mercadona') + '<td ' + tdr + '>' + pct(x.cobertura) + '</td></tr>').join('');\nconst filasT = v.tip.map((x) => '<tr><td ' + td + '><b>' + esc(x.cadena) + '</b></td><td ' + tdr + '>' + eur(x.coste_tipica) + '</td>' + idx(x.indice, x.cadena === 'Mercadona') + '<td ' + tdr + '>' + eur(x.coste_marca_blanca) + '</td><td ' + tdr + '>' + eur(x.coste_minimo) + '</td><td ' + tdr + '>' + x.productos_mas_barata + ' de ' + x.productos + '</td></tr>').join('');\nconst leyenda = '<div style=\"font-size:12px;color:#374151;margin:6px 0 4px\">Leyenda (punto de vista de Mercadona = 100): <span style=\"color:' + VERDE + ';font-weight:bold\">verde ▲ = la cadena es más cara que Mercadona (favorable)</span> · <span style=\"color:' + ROJO + ';font-weight:bold\">rojo ▼ = más barata (desfavorable)</span>.</div>';\nconst avisos = v.avisos.length ? '<div style=\"background:#fff7ed;border:1px solid #fdba74;padding:10px 14px;margin:16px 0;font-size:13px\"><b>Avisos</b><br>' + v.avisos.map(esc).join('<br>') + '</div>' : '';\nconst m = v.muestra || {};\nconst html_final = '<div style=\"font-family:Arial,Helvetica,sans-serif;max-width:720px;margin:auto;color:#111827\">' +\n  '<h2 style=\"margin:0 0 4px\">Coste de la cesta · Proyecto Júpiter</h2>' +\n  '<div style=\"color:#6b7280;font-size:13px;margin-bottom:16px\">Mercadona frente a Carrefour, Dia y Consum · precios medianos de septiembre</div>' +\n  '<h3 style=\"font-size:15px\">Hallazgos clave</h3><ul style=\"padding-left:18px;font-size:14px;line-height:1.5\">' + hallazgos + '</ul>' + avisos + leyenda +\n  '<h3 style=\"font-size:15px\">Cesta Eat&amp;Go (mezcla real de compras)</h3><table style=\"border-collapse:collapse;font-size:13px\"><tr><th ' + th + '>Cadena</th><th ' + th + '>Coste cesta común*</th><th ' + th + '>Frente a Mercadona</th><th ' + th + '>Cesta con precio comparable</th></tr>' + filasE + '</table>' +\n  '<div style=\"font-size:11px;color:#6b7280;margin-top:4px\">* Euros por cada 100 compras, 1 kg, 1 l o 1 ud por compra, a precio mediano de cada cadena, con las categorías que tienen precio en las 4 cadenas. Muestra: ' + (m.compras || 0).toLocaleString('es-ES') + ' compras de ' + (m.productos || 0) + ' productos (' + esc(m.desde || '') + ' a ' + esc(m.hasta || '') + '), usada solo de forma agregada.</div>' +\n  '<h3 style=\"font-size:15px\">Cesta típica del equipo (29 productos, 1 unidad de cada)</h3><table style=\"border-collapse:collapse;font-size:13px\"><tr><th ' + th + '>Cadena</th><th ' + th + '>Coste típico</th><th ' + th + '>Frente a Mercadona</th><th ' + th + '>Marca blanca</th><th ' + th + '>Mínimo</th><th ' + th + '>Más barata en</th></tr>' + filasT + '</table>' +\n  '<p style=\"font-size:11px;color:#6b7280;border-top:1px solid #e5e7eb;padding-top:8px\">Generado automáticamente con n8n desde una copia de solo lectura de los CSV del proyecto. Las tablas salen de la base de datos; el texto lo redacta Claude con esas mismas cifras y solo con datos agregados.</p></div>';\nconst e = (c) => (v.por.find((x) => x.cadena === c) || {}).indice;\nconst asunto = 'Cesta de la compra Júpiter · Dia ' + e('Dia') + ' · Consum ' + e('Consum') + ' · Carrefour ' + e('Carrefour') + ' (Mercadona = 100)';\nreturn [{ json: { asunto, html_final, hallazgos_texto: texto } }];"
+      },
+      "id": "37996b2b-098c-48d0-b515-90b9f252d671",
+      "name": "Informe cesta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1820,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "Informe Precios Júpiter <tu_email@ejemplo.com>",
+        "toEmail": "tu_email@ejemplo.com",
+        "subject": "={{ $json.asunto }}",
+        "html": "={{ $json.html_final }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "43b53f33-2e6f-4e1e-a0ec-4fad4180d99d",
+      "name": "Enviar cesta por Gmail",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2040,
+        400
+      ],
+      "webhookId": "6c0b8338-f742-4caa-8c29-2a874a5a011e",
+      "credentials": {
+        "smtp": {
+          "id": "gmailSmtpDemo001",
+          "name": "Gmail SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT precios.alertas() AS a",
+        "options": {}
+      },
+      "id": "07c1c904-27e0-4d2e-a2a0-4fa2abfbf7bf",
+      "name": "Alertas (solo lectura)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        940,
+        760
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgDemoLector0001",
+          "name": "Postgres demo (lector)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "56132c3a-f33f-412b-9169-301689699e8d",
+              "leftValue": "={{ $json.a.alertas.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "35520a47-c74f-4c44-bfec-59d6ea6d1b41",
+      "name": "¿Hay alertas?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1160,
+        760
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "Alertas Precios Júpiter <tu_email@ejemplo.com>",
+        "toEmail": "tu_email@ejemplo.com",
+        "subject": "={{ '⚠ Alerta de precios Júpiter: ' + $json.a.alertas.length + ' cambio(s) relevante(s)' }}",
+        "html": "={{ '<div style=\"font-family:Arial,sans-serif\"><p><b>Cambios relevantes respecto a la carga anterior de datos:</b></p><ul><li>' + $json.a.alertas.join('</li><li>') + '</li></ul><p style=\"font-size:12px;color:#6b7280\">Umbrales: ' + $json.a.umbrales + '.</p></div>' }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "727de2aa-4e5d-4c6d-894b-3439198d6b1d",
+      "name": "Enviar alerta",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1380,
+        760
+      ],
+      "webhookId": "92a8c4ef-3e29-458e-b094-991c9491df30",
+      "credentials": {
+        "smtp": {
+          "id": "gmailSmtpDemo001",
+          "name": "Gmail SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Informe ejecutivo en PDF (A4, 2 páginas): gráficos en SVG generados desde los datos ya validados.\n// Colores desde el punto de vista de Mercadona: verde = favorable (competencia más cara), rojo = desfavorable; gris = igual.\nconst d = $('Medidas (solo lectura)').first().json.d || {};\nconst v = $('Validar cifras').first().json;\nconst vc = $('Validar cesta').first().json;\nconst hp = $('Informe final').first().json.hallazgos_texto || '';\nconst hc = $('Informe cesta').first().json.hallazgos_texto || '';\nconst esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst VERDE = '#15803d', ROJO = '#b91c1c', GRIS = '#6b7280', TINTA = '#111827', SUAVE = '#e5e7eb';\nconst pct = (x) => (x * 100).toFixed(1).replace('.', ',') + ' %';\nconst eur = (x) => Number(x).toLocaleString('es-ES', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';\nconst cap = (s) => s.charAt(0) + s.slice(1).toLowerCase();\nconst lista = (t) => t.split('\\n').map((l) => l.trim()).filter((l) => l.startsWith('- '))\n  .map((l) => '<li>' + esc(l.slice(2)).replace(/\\*\\*(.+?)\\*\\*/g, '<b>$1</b>') + '</li>').join('');\nconst mezcla = (hex, a) => { const n = parseInt(hex.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;\n  const f = (c) => Math.round(255 + (c - 255) * a); return 'rgb(' + f(r) + ',' + f(g) + ',' + f(b) + ')'; };\nconst colorIndice = (i) => { if (i == null) return '#f3f4f6'; const t = Math.min(Math.abs(i - 100) / 100, 1); if (t < 0.03) return '#f3f4f6'; return mezcla(i > 100 ? VERDE : ROJO, 0.15 + 0.75 * t); };\nconst tintaIndice = (i) => (i != null && Math.abs(i - 100) / 100 > 0.55) ? '#fff' : TINTA;\nconst flecha = (i) => i > 100 ? '▲' : i < 100 ? '▼' : '';\nconst cadenas = ['Dia', 'Consum', 'Carrefour'];\n\n// 1) Tarjetas KPI\nconst kpi = Object.fromEntries((v.kpi || []).map((k) => [k.cadena, k.indice]));\nconst tarjetas = cadenas.map((c) => { const i = kpi[c]; return '<div class=\"kpi\"><div class=\"kpi-c\">' + c + '</div><div class=\"kpi-n\" style=\"color:' + (i > 100 ? VERDE : i < 100 ? ROJO : TINTA) + '\">' + flecha(i) + ' ' + i + '</div><div class=\"kpi-s\">' + (i >= 100 ? '+' : '') + (i - 100) + ' % frente a Mercadona</div></div>'; }).join('');\n\n// 2) Mapa de calor categorías × cadenas\nconst cats = {};\nfor (const x of d.indice_categoria || []) (cats[x.categoria] = cats[x.categoria] || {})[x.cadena] = x.indice;\nconst filas = Object.entries(cats).map(([cat, o]) => ({ cat, o, media: cadenas.map((c) => o[c]).filter((x) => x != null).reduce((a, b, _, arr) => a + b / arr.length, 0) }))\n  .sort((a, b) => b.media - a.media);\nconst W = 520, x0 = 210, cw = 100, rh = 15, top = 20;\nlet svg = '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"' + W + '\" height=\"' + (top + filas.length * rh + 4) + '\" font-family=\"Arial\" font-size=\"10\">';\ncadenas.forEach((c, j) => { svg += '<text x=\"' + (x0 + j * (cw + 2) + cw / 2) + '\" y=\"14\" text-anchor=\"middle\" font-weight=\"bold\" fill=\"' + TINTA + '\">' + c + '</text>'; });\nfilas.forEach((f, r) => {\n  const y = top + r * rh;\n  svg += '<text x=\"' + (x0 - 8) + '\" y=\"' + (y + 11) + '\" text-anchor=\"end\" fill=\"' + TINTA + '\">' + esc(cap(f.cat)) + '</text>';\n  cadenas.forEach((c, j) => { const i = f.o[c]; const x = x0 + j * (cw + 2);\n    svg += '<rect x=\"' + x + '\" y=\"' + y + '\" width=\"' + cw + '\" height=\"' + (rh - 2) + '\" rx=\"3\" fill=\"' + colorIndice(i) + '\"/>' +\n      '<text x=\"' + (x + cw / 2) + '\" y=\"' + (y + 10.5) + '\" text-anchor=\"middle\" fill=\"' + (i == null ? GRIS : tintaIndice(i)) + '\">' + (i == null ? 'sin muestra' : flecha(i) + ' ' + i) + '</text>'; });\n});\nsvg += '</svg>';\n\n// 3) Cesta típica: barras horizontales (una serie)\nconst tip = [...(vc.tip || [])].sort((a, b) => a.coste_tipica - b.coste_tipica);\nconst maxT = Math.max(...tip.map((t) => t.coste_tipica));\nlet svgT = '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"520\" height=\"' + (tip.length * 30 + 6) + '\" font-family=\"Arial\" font-size=\"11\">';\ntip.forEach((t, k) => { const y = k * 30 + 4, w = Math.round(300 * t.coste_tipica / maxT), esM = t.cadena === 'Mercadona';\n  const col = esM ? '#374151' : t.indice > 100 ? VERDE : ROJO;\n  svgT += '<text x=\"92\" y=\"' + (y + 15) + '\" text-anchor=\"end\" fill=\"' + TINTA + '\" font-weight=\"' + (esM ? 'bold' : 'normal') + '\">' + t.cadena + '</text>' +\n    '<rect x=\"100\" y=\"' + (y + 3) + '\" width=\"' + w + '\" height=\"16\" rx=\"4\" fill=\"' + col + '\"/>' +\n    '<text x=\"' + (106 + w) + '\" y=\"' + (y + 15) + '\" fill=\"' + TINTA + '\">' + eur(t.coste_tipica) + (esM ? '' : '  (' + flecha(t.indice) + ' +' + (t.indice - 100) + ' %)') + '</text>'; });\nsvgT += '</svg>';\n\n// 4) Dinámica y cesta Eat&Go en tablas compactas\nconst dinTabla = (v.din || []).map((x) => { const esM = x.cadena === 'Mercadona';\n  const c = (txt, bueno) => '<td style=\"color:' + (bueno ? VERDE : ROJO) + ';font-weight:bold;text-align:right\">' + txt + '</td>';\n  return '<tr><td><b>' + x.cadena + '</b></td><td style=\"text-align:right\">' + x.productos_en_ambos.toLocaleString('es-ES') + '</td><td style=\"text-align:right\">' + pct(x.pct_cambian) + '</td>' +\n    c('▲ ' + pct(x.pct_suben), !esM) + c('▼ ' + pct(x.pct_bajan), esM) + '</tr>'; }).join('');\nconst eatTabla = (vc.por || []).map((x) => { const esM = x.cadena === 'Mercadona';\n  return '<tr><td><b>' + x.cadena + '</b></td><td style=\"text-align:right\">' + eur(x.coste_cesta_comun) + '</td><td style=\"text-align:right;font-weight:bold;color:' + (esM ? TINTA : x.indice > 100 ? VERDE : ROJO) + '\">' + (esM ? '100' : flecha(x.indice) + ' ' + x.indice) + '</td><td style=\"text-align:right\">' + pct(x.cobertura) + '</td></tr>'; }).join('');\nconst altas = v.altas || {};\nconst fecha = new Date().toLocaleDateString('es-ES', { timeZone: 'Europe/Madrid', day: 'numeric', month: 'long', year: 'numeric' });\n\nconst html = '<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"utf-8\"><style>' +\n  '@page{size:A4;margin:0}body{margin:0;font-family:Arial,Helvetica,sans-serif;color:' + TINTA + ';font-size:11px}' +\n  '.pag{padding:14mm 15mm;box-sizing:border-box;height:297mm;page-break-after:always;position:relative}.pag:last-child{page-break-after:auto}' +\n  'h1{font-size:20px;margin:0}h2{font-size:13px;margin:16px 0 6px;border-bottom:2px solid ' + SUAVE + ';padding-bottom:3px}' +\n  '.sub{color:' + GRIS + ';font-size:11px;margin:3px 0 10px}.fila{display:flex;gap:10px}.kpi{flex:1;border:1px solid ' + SUAVE + ';border-radius:8px;padding:10px 12px}' +\n  '.kpi-c{font-size:11px;color:' + GRIS + '}.kpi-n{font-size:26px;font-weight:bold;margin:2px 0}.kpi-s{font-size:10px;color:' + GRIS + '}' +\n  'ul{padding-left:16px;margin:4px 0;line-height:1.45}li{margin-bottom:5px}table{border-collapse:collapse;width:100%}td,th{padding:4px 6px;border-bottom:1px solid ' + SUAVE + '}th{text-align:left;background:#f9fafb;font-size:10px;color:#374151}' +\n  '.ley{font-size:9.5px;color:#374151;margin:4px 0}.pie{position:absolute;bottom:9mm;left:15mm;right:15mm;font-size:8.5px;color:' + GRIS + ';border-top:1px solid ' + SUAVE + ';padding-top:4px}' +\n  '</style></head><body>' +\n  // Página 1\n  '<div class=\"pag\"><h1>Informe ejecutivo de precios · Proyecto Júpiter</h1><div class=\"sub\">Mercadona frente a Carrefour, Dia y Consum · scrapeo de septiembre · ' + fecha + '</div>' +\n  '<div class=\"fila\">' + tarjetas + '</div><div class=\"ley\">Índice mediano de precio por unidad (€/kg, €/l, €/ud) · Mercadona = 100 · <span style=\"color:' + VERDE + ';font-weight:bold\">verde ▲ = la cadena es más cara (favorable a Mercadona)</span> · <span style=\"color:' + ROJO + ';font-weight:bold\">rojo ▼ = más barata</span></div>' +\n  '<h2>Hallazgos clave</h2><ul>' + lista(hp) + '</ul>' +\n  '<h2>Cambios de precio: scrapeo anterior → septiembre</h2><table><tr><th>Cadena</th><th style=\"text-align:right\">Productos</th><th style=\"text-align:right\">Cambian</th><th style=\"text-align:right\">Suben</th><th style=\"text-align:right\">Bajan</th></tr>' + dinTabla + '</table>' +\n  '<div class=\"ley\">Mercadona: subir precios es desfavorable (rojo); en la competencia, al revés. Mercadona: ' + (altas.nuevos ?? '–') + ' productos nuevos y ' + (altas.retirados ?? '–') + ' retirados.</div>' +\n  '<h2>Coste de la cesta típica (29 productos, 1 unidad de cada)</h2>' + svgT +\n  '<div class=\"pie\">Generado automáticamente con n8n + PostgreSQL + Claude a partir de una copia de solo lectura de los datos del proyecto. Cifras cuadradas con el modelo de Power BI. Página 1 de 2.</div></div>' +\n  // Página 2\n  '<div class=\"pag\"><h2 style=\"margin-top:0\">Índice por categoría (Mercadona = 100)</h2>' + svg +\n  '<div class=\"ley\">Cada celda compara medianas dentro de la misma unidad; las categorías se ordenan de más cara a más barata frente a Mercadona. \"sin muestra\": menos de 30 productos o unidad minoritaria.</div>' +\n  '<h2>Cesta Eat&amp;Go (mezcla real de compras por categoría)</h2><table><tr><th>Cadena</th><th style=\"text-align:right\">Coste cesta común*</th><th style=\"text-align:right\">Índice</th><th style=\"text-align:right\">Con precio comparable</th></tr>' + eatTabla + '</table>' +\n  '<div class=\"ley\">* Euros por cada 100 compras (1 kg, 1 l o 1 ud por compra) a precio mediano de septiembre, con las categorías que tienen precio en las 4 cadenas. Muestra usada solo de forma agregada.</div>' +\n  '<h2>Hallazgos de la cesta</h2><ul>' + lista(hc) + '</ul>' +\n  '<div class=\"pie\">Textos de hallazgos redactados por Claude con las mismas cifras de las tablas; todas las cifras se validan antes de generar el informe. Página 2 de 2.</div></div>' +\n  '</body></html>';\nreturn [{ json: { html } }];"
+      },
+      "id": "e2843b4f-2759-49cf-ada2-00bcbc202771",
+      "name": "Montar PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2260,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "html",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "index.html"
+        }
+      },
+      "id": "0dea3261-6a31-4b67-9c8a-6c580a217f70",
+      "name": "HTML a archivo",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        2480,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://gotenberg:3000/forms/chromium/convert/html",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Gotenberg-Output-Filename",
+              "value": "informe_ejecutivo_precios_jupiter"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "files",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "paperWidth",
+              "value": "8.27"
+            },
+            {
+              "name": "paperHeight",
+              "value": "11.7"
+            },
+            {
+              "name": "marginTop",
+              "value": "0"
+            },
+            {
+              "name": "marginBottom",
+              "value": "0"
+            },
+            {
+              "name": "marginLeft",
+              "value": "0"
+            },
+            {
+              "name": "marginRight",
+              "value": "0"
+            },
+            {
+              "name": "printBackground",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "9a3f3e0e-3df9-4a95-8c60-a7cacead5849",
+      "name": "Generar PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2700,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Precios Júpiter · informe automático\n- 7:30: tarea de Windows copia (solo lectura) los CSV de la carpeta compartida a n8n-local\\powerbi\\datos.\n- 8:00: si los CSV han cambiado, recarga la base de datos y lanza 3 ramas: (1) informe de precios con colores, (2) coste de la cesta Eat&Go y cesta típica, (3) alertas si algo se mueve más de los umbrales. Todo validado antes de enviar; textos de Claude Haiku solo con agregados.\n- \"Probar ahora\" envía los informes aunque no haya cambios (las alertas comparan con la carga anterior, así que sin cambios reales no salta ninguna).\n- Nunca escribe en Drive ni toca el .pbix.",
+        "height": 240,
+        "width": 520
+      },
+      "id": "afa0503d-7137-4f21-9d06-c2311aeb8dcb",
+      "name": "Nota",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -300
+      ]
+    }
+  ],
+  "connections": {
+    "Probar ahora (envía siempre)": {
+      "main": [
+        [
+          {
+            "node": "Forzar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cada día 8:00": {
+      "main": [
+        [
+          {
+            "node": "Solo si hay cambios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forzar": {
+      "main": [
+        [
+          {
+            "node": "Recargar si cambian los CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Solo si hay cambios": {
+      "main": [
+        [
+          {
+            "node": "Recargar si cambian los CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recargar si cambian los CSV": {
+      "main": [
+        [
+          {
+            "node": "¿Datos nuevos?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Datos nuevos?": {
+      "main": [
+        [
+          {
+            "node": "Medidas (solo lectura)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Alertas (solo lectura)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Cesta (solo lectura)": {
+      "main": [
+        [
+          {
+            "node": "Validar cesta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar cesta": {
+      "main": [
+        [
+          {
+            "node": "¿Cesta correcta?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Cesta correcta?": {
+      "main": [
+        [
+          {
+            "node": "Redactar cesta con Claude",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Avisar del problema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redactar cesta con Claude": {
+      "main": [
+        [
+          {
+            "node": "Informe cesta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Informe cesta": {
+      "main": [
+        [
+          {
+            "node": "Enviar cesta por Gmail",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Montar PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alertas (solo lectura)": {
+      "main": [
+        [
+          {
+            "node": "¿Hay alertas?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Hay alertas?": {
+      "main": [
+        [
+          {
+            "node": "Enviar alerta",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Medidas (solo lectura)": {
+      "main": [
+        [
+          {
+            "node": "Validar cifras",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar cifras": {
+      "main": [
+        [
+          {
+            "node": "¿Cifras correctas?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Cifras correctas?": {
+      "main": [
+        [
+          {
+            "node": "Redactar con Claude",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Avisar del problema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redactar con Claude": {
+      "main": [
+        [
+          {
+            "node": "Informe final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Informe final": {
+      "main": [
+        [
+          {
+            "node": "Cesta (solo lectura)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar PDF": {
+      "main": [
+        [
+          {
+            "node": "HTML a archivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTML a archivo": {
+      "main": [
+        [
+          {
+            "node": "Generar PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generar PDF": {
+      "main": [
+        [
+          {
+            "node": "Enviar por Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

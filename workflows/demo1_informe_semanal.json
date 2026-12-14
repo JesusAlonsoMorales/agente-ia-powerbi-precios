@@ -1,0 +1,279 @@
+{
+  "updatedAt": "2026-12-10T22:42:00.481Z",
+  "createdAt": "2026-12-10T22:02:43.556Z",
+  "id": "demo1InformeSem1",
+  "name": "Demo 1 - Informe semanal de ventas",
+  "description": null,
+  "active": false,
+  "isArchived": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "73218960-f915-44cc-b552-5da519b7cb42",
+      "name": "Probar ahora",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "31cbb992-d1c1-46ac-8676-c870e6634db6",
+      "name": "Cada lunes 8:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (\n  SELECT (date_trunc('week', current_date) - interval '7 days')::date AS ini   -- lunes de la última semana completa\n), semanal AS (\n  SELECT date_trunc('week', v.fecha)::date AS semana, c.canal,\n         sum(v.importe_neto) AS ventas,\n         sum(v.importe_neto - v.unidades * pr.coste) AS margen,\n         count(*) AS pedidos\n  FROM demo.ventas v\n  JOIN demo.productos pr USING (producto_id)\n  JOIN demo.canales c USING (canal_id), p\n  WHERE v.fecha >= p.ini - 56 AND v.fecha < p.ini + 7\n  GROUP BY 1, 2\n), canales AS (\n  SELECT s.canal,\n         round(sum(s.ventas)  FILTER (WHERE s.semana = p.ini), 2)               AS ventas_semana,\n         round(sum(s.ventas)  FILTER (WHERE s.semana = p.ini - 7), 2)           AS ventas_semana_anterior,\n         round(sum(s.ventas)  FILTER (WHERE s.semana < p.ini) / 8.0, 2)         AS media_8_semanas,\n         round(sum(s.margen)  FILTER (WHERE s.semana = p.ini), 2)               AS margen_semana,\n         sum(s.pedidos)       FILTER (WHERE s.semana = p.ini)                   AS pedidos_semana\n  FROM semanal s, p\n  GROUP BY s.canal\n), top AS (\n  SELECT pr.nombre, sum(v.unidades) AS unidades, round(sum(v.importe_neto), 2) AS ventas\n  FROM demo.ventas v JOIN demo.productos pr USING (producto_id), p\n  WHERE v.fecha >= p.ini AND v.fecha < p.ini + 7\n  GROUP BY pr.nombre ORDER BY ventas DESC LIMIT 5\n)\nSELECT (SELECT ini FROM p)::text                AS semana_inicio,\n       ((SELECT ini FROM p) + 6)::text          AS semana_fin,\n       (SELECT json_agg(canales ORDER BY ventas_semana DESC) FROM canales) AS canales,\n       (SELECT json_agg(top) FROM top)          AS top_productos;\n",
+        "options": {}
+      },
+      "id": "7671012a-d8db-4977-aec2-08710c2c0492",
+      "name": "Ventas semana (SQL)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        256,
+        96
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgDemoLector0001",
+          "name": "Postgres demo (lector)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Calcula KPIs del informe semanal y prepara texto, HTML y el prompt para la IA.\n// La IA solo redactará a partir de estas cifras: nunca calcula.\nconst fila = $input.first().json;\nconst parse = (v) => (typeof v === 'string' ? JSON.parse(v) : v) || [];\nconst canales = parse(fila.canales);\nconst top = parse(fila.top_productos);\n\nconst n = (v) => Number(v) || 0;\nconst eur = (v) => n(v).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });\nconst pct = (a, b) => (n(b) === 0 ? null : (n(a) - n(b)) / n(b));\nconst fmtPct = (p) => (p === null ? 's/d' : `${p >= 0 ? '+' : ''}${(p * 100).toLocaleString('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %`);\n\nconst total = {\n  ventas: canales.reduce((s, c) => s + n(c.ventas_semana), 0),\n  anterior: canales.reduce((s, c) => s + n(c.ventas_semana_anterior), 0),\n  media8: canales.reduce((s, c) => s + n(c.media_8_semanas), 0),\n  margen: canales.reduce((s, c) => s + n(c.margen_semana), 0),\n  pedidos: canales.reduce((s, c) => s + n(c.pedidos_semana), 0),\n};\ntotal.var_semana = pct(total.ventas, total.anterior);\ntotal.var_media8 = pct(total.ventas, total.media8);\ntotal.margen_pct = total.ventas ? total.margen / total.ventas : null;\ntotal.ticket_medio = total.pedidos ? total.ventas / total.pedidos : 0;\n\n// Alerta simple: canal que se desvía más de un 20 % de su media de 8 semanas.\nconst UMBRAL = 0.20;\nconst detalle = canales.map((c) => {\n  const vMedia = pct(c.ventas_semana, c.media_8_semanas);\n  return {\n    canal: c.canal,\n    ventas: n(c.ventas_semana),\n    var_semana: pct(c.ventas_semana, c.ventas_semana_anterior),\n    var_media8: vMedia,\n    alerta: vMedia !== null && Math.abs(vMedia) > UMBRAL,\n  };\n});\n\nconst periodo = `${fila.semana_inicio} a ${fila.semana_fin}`;\nconst lineas = [\n  `Semana ${periodo}`,\n  `Ventas netas: ${eur(total.ventas)} (${fmtPct(total.var_semana)} vs semana anterior, ${fmtPct(total.var_media8)} vs media 8 semanas)`,\n  `Margen bruto: ${eur(total.margen)} (${total.margen_pct === null ? 's/d' : (total.margen_pct * 100).toLocaleString('es-ES', { maximumFractionDigits: 1 }) + ' %'})`,\n  `Pedidos: ${total.pedidos} · Ticket medio: ${eur(total.ticket_medio)}`,\n  ...detalle.map((d) => `- ${d.canal}: ${eur(d.ventas)} (${fmtPct(d.var_semana)} vs anterior, ${fmtPct(d.var_media8)} vs media)${d.alerta ? ' ⚠' : ''}`),\n  'Top productos: ' + top.map((t) => `${t.nombre} (${eur(t.ventas)})`).join(', '),\n];\n\nconst filasHtml = detalle.map((d) => `<tr${d.alerta ? ' style=\"background:#fff4e5\"' : ''}><td>${d.canal}</td><td style=\"text-align:right\">${eur(d.ventas)}</td><td style=\"text-align:right\">${fmtPct(d.var_semana)}</td><td style=\"text-align:right\">${fmtPct(d.var_media8)}</td></tr>`).join('');\nconst html = `<h2>Informe semanal de ventas · ${periodo}</h2>\n<p><b>Ventas netas:</b> ${eur(total.ventas)} (${fmtPct(total.var_semana)} vs semana anterior) · <b>Margen:</b> ${eur(total.margen)} · <b>Pedidos:</b> ${total.pedidos}</p>\n<table border=\"1\" cellpadding=\"6\" style=\"border-collapse:collapse;font-family:sans-serif;font-size:14px\">\n<tr><th>Canal</th><th>Ventas</th><th>vs anterior</th><th>vs media 8 sem.</th></tr>${filasHtml}</table>\n<p><b>Top productos:</b> ${top.map((t) => t.nombre).join(', ')}</p>\n<p style=\"color:#888;font-size:12px\">Datos sintéticos de demostración. Generado automáticamente con n8n.</p>`;\n\nconst prompt_ia = `Eres analista de ventas. Redacta en español un resumen de 4 o 5 frases para el gerente de una tienda, a partir SOLO de estas cifras. No inventes datos ni hagas cálculos nuevos. Destaca lo más relevante y cualquier canal marcado con ⚠ (desviación > 20 % frente a su media). Termina con una acción concreta que se deduzca directamente de estas cifras; no relaciones productos con canales, porque el top de productos no está desglosado por canal. Escribe en texto plano, sin markdown.\\n\\n${lineas.join('\\n')}`;\n\nreturn [{ json: { periodo, total, canales: detalle, top_productos: top, resumen_texto: lineas.join('\\n'), html, prompt_ia } }];\n"
+      },
+      "id": "2c7dc3b3-352b-47c3-9f75-f14cca41cc0b",
+      "name": "Calcular KPIs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        528,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Demo 1 · Informe semanal\n1. SQL de solo lectura (usuario `lector`).\n2. **Calcular KPIs**: todas las cifras salen de aquí.\n3. **Redactar con Claude**: solo redacta a partir de esas cifras (credencial Header Auth `x-api-key`).\n4. **Informe final**: monta el email (asunto + HTML).\n5. **Enviar por Gmail**: lo envía por SMTP (credencial `Gmail SMTP`, contraseña de aplicación).\n\nDatos sintéticos de demostración (hasta 31/12/2028).",
+        "height": 320,
+        "width": 420
+      },
+      "id": "df87f18b-2d8c-4dcd-b535-d159019373ab",
+      "name": "Nota",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2026-10-21"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'claude-haiku-5-5', max_tokens: 2000, messages: [{ role: 'user', content: $json.prompt_ia }] }) }}",
+        "options": {}
+      },
+      "id": "0ddf06ac-c718-49da-9f39-fa2af1eb3062",
+      "name": "Redactar con Claude",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        784,
+        96
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "anthropicApi0001",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extrae el texto de Claude y monta el email que recibe el cliente (HTML compatible con Gmail/Outlook: tablas y estilos en línea).\nconst r = $input.first().json;\nconst kpis = $('Calcular KPIs').first().json;\nif (r.stop_reason === 'refusal') {\n  throw new Error('Claude rechazó la petición: ' + JSON.stringify(r.stop_details));\n}\nconst resumen_ia = (r.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\\n').trim();\nif (!resumen_ia) throw new Error('Respuesta sin texto (stop_reason: ' + r.stop_reason + ')');\n\nconst EMPRESA = 'Café & Co';\nconst escapar = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst n = (v) => Number(v) || 0;\nconst eur = (v) => n(v).toLocaleString('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });\nconst fmtPct = (p) => (p === null || p === undefined ? '—' : `${p >= 0 ? '▲ +' : '▼ −'}${(Math.abs(p) * 100).toLocaleString('es-ES', { maximumFractionDigits: 1 })} %`);\nconst color = (p) => (p === null || p === undefined ? '#6b7280' : p >= 0 ? '#15803d' : '#b91c1c');\nconst fecha = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'long' });\nconst [ini, fin] = kpis.periodo.split(' a ');\nconst t = kpis.total;\n\nconst tarjeta = (titulo, valor, sub, subColor) => `\n  <td width=\"33%\" style=\"padding:6px\">\n    <table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#f8f5f1;border-radius:10px\"><tr><td style=\"padding:14px 16px\">\n      <div style=\"font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px\">${titulo}</div>\n      <div style=\"font-size:24px;font-weight:700;color:#1f2937;margin-top:4px\">${valor}</div>\n      <div style=\"font-size:13px;color:${subColor || '#6b7280'};margin-top:2px\">${sub}</div>\n    </td></tr></table>\n  </td>`;\n\nconst filasCanal = kpis.canales.map((c) => `\n  <tr style=\"${c.alerta ? 'background:#fff7ed' : ''}\">\n    <td style=\"padding:10px 12px;border-bottom:1px solid #eee\">${escapar(c.canal)}${c.alerta ? ' <span style=\"color:#c2410c\">⚠ revisar</span>' : ''}</td>\n    <td style=\"padding:10px 12px;border-bottom:1px solid #eee;text-align:right;font-weight:600\">${eur(c.ventas)}</td>\n    <td style=\"padding:10px 12px;border-bottom:1px solid #eee;text-align:right;color:${color(c.var_semana)}\">${fmtPct(c.var_semana)}</td>\n  </tr>`).join('');\n\nconst maxTop = Math.max(...kpis.top_productos.map((p) => n(p.ventas)), 1);\nconst filasTop = kpis.top_productos.map((p, i) => `\n  <tr>\n    <td style=\"padding:6px 0;width:42%;font-size:14px\">${i + 1}. ${escapar(p.nombre)}</td>\n    <td style=\"padding:6px 8px\"><div style=\"background:#c08457;height:10px;border-radius:5px;width:${Math.round((n(p.ventas) / maxTop) * 100)}%\"></div></td>\n    <td style=\"padding:6px 0;text-align:right;font-size:14px;white-space:nowrap\">${eur(p.ventas)}</td>\n  </tr>`).join('');\n\nconst parrafos = resumen_ia.split(/\\n+/).map((p) => `<p style=\"margin:0 0 10px\">${escapar(p)}</p>`).join('');\n\nconst asunto = `${EMPRESA} · Tus ventas del ${fecha(ini)} al ${fecha(fin)}: ${eur(t.ventas)} (${fmtPct(t.var_semana).replace(/[▲▼] /, '')} vs semana anterior)`;\n\nconst html_final = `<!DOCTYPE html><html lang=\"es\"><head><meta charset=\"utf-8\"><title>${escapar(asunto)}</title></head>\n<body style=\"margin:0;background:#efe9e2;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#1f2937\">\n<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr><td align=\"center\" style=\"padding:24px 12px\">\n<table width=\"640\" cellpadding=\"0\" cellspacing=\"0\" style=\"max-width:640px;background:#ffffff;border-radius:14px;overflow:hidden\">\n  <tr><td style=\"background:#3b2a20;color:#fff;padding:22px 28px\">\n    <div style=\"font-size:13px;opacity:.8\">${EMPRESA} · Informe semanal</div>\n    <div style=\"font-size:22px;font-weight:700;margin-top:4px\">Semana del ${fecha(ini)} al ${fecha(fin)}</div>\n  </td></tr>\n  <tr><td style=\"padding:18px 22px 4px\">\n    <table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\"><tr>\n      ${tarjeta('Ventas', eur(t.ventas), fmtPct(t.var_semana) + ' vs semana anterior', color(t.var_semana))}\n      ${tarjeta('Margen', eur(t.margen), (n(t.margen_pct) * 100).toLocaleString('es-ES', { maximumFractionDigits: 0 }) + ' % sobre ventas')}\n      ${tarjeta('Pedidos', String(t.pedidos), 'Ticket medio ' + n(t.ticket_medio).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' }))}\n    </tr></table>\n  </td></tr>\n  <tr><td style=\"padding:14px 28px 4px\">\n    <div style=\"font-size:16px;font-weight:700;margin-bottom:8px\">Resumen de la semana</div>\n    <div style=\"font-size:15px;line-height:1.55\">${parrafos}</div>\n  </td></tr>\n  <tr><td style=\"padding:10px 28px\">\n    <div style=\"font-size:16px;font-weight:700;margin-bottom:6px\">Ventas por canal</div>\n    <table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:14px\">\n      <tr style=\"color:#6b7280;font-size:12px;text-transform:uppercase\"><td style=\"padding:6px 12px\">Canal</td><td style=\"padding:6px 12px;text-align:right\">Ventas</td><td style=\"padding:6px 12px;text-align:right\">vs semana anterior</td></tr>\n      ${filasCanal}\n    </table>\n  </td></tr>\n  <tr><td style=\"padding:10px 28px 20px\">\n    <div style=\"font-size:16px;font-weight:700;margin-bottom:6px\">Productos más vendidos</div>\n    <table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\">${filasTop}</table>\n  </td></tr>\n  <tr><td style=\"background:#f8f5f1;padding:14px 28px;font-size:12px;color:#6b7280\">\n    Informe generado automáticamente cada lunes. Datos de demostración (empresa ficticia).\n  </td></tr>\n</table>\n</td></tr></table>\n</body></html>`;\n\nreturn [{ json: { periodo: kpis.periodo, asunto, resumen_ia, html_final, modelo: r.model, tokens: r.usage } }];\n"
+      },
+      "id": "cb38b03e-6dd5-431c-af85-27e6778b3512",
+      "name": "Informe final",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "Informe Café & Co <tu_email@ejemplo.com>",
+        "toEmail": "tu_email@ejemplo.com",
+        "subject": "={{ $json.asunto }}",
+        "html": "={{ $json.html_final }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "5b0a3e4c-8f61-4f1e-9d6a-2a7c3e9b1d42",
+      "name": "Enviar por Gmail",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1296,
+        96
+      ],
+      "webhookId": "db064dd4-2e45-4bb6-b0a9-a63586195a7c",
+      "credentials": {
+        "smtp": {
+          "id": "gmailSmtpDemo001",
+          "name": "Gmail SMTP"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Probar ahora": {
+      "main": [
+        [
+          {
+            "node": "Ventas semana (SQL)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cada lunes 8:00": {
+      "main": [
+        [
+          {
+            "node": "Ventas semana (SQL)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ventas semana (SQL)": {
+      "main": [
+        [
+          {
+            "node": "Calcular KPIs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calcular KPIs": {
+      "main": [
+        [
+          {
+            "node": "Redactar con Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redactar con Claude": {
+      "main": [
+        [
+          {
+            "node": "Informe final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Informe final": {
+      "main": [
+        [
+          {
+            "node": "Enviar por Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Madrid",
+    "binaryMode": "separate"
+  },
+  "staticData": null,
+  "meta": null,
+  "nodeGroups": [],
+  "pinData": {},
+  "versionId": "1a3f0e0e-2c48-424b-ad0d-34fde3929062",
+  "activeVersionId": null,
+  "versionCounter": 7,
+  "triggerCount": 0,
+  "sourceWorkflowId": null,
+  "tags": [],
+  "shared": [
+    {
+      "updatedAt": "2026-12-10T22:02:43.560Z",
+      "createdAt": "2026-12-10T22:02:43.560Z",
+      "role": "workflow:owner",
+      "workflowId": "demo1InformeSem1",
+      "projectId": "o1XGxu4nmT5WLNl1",
+      "project": {
+        "updatedAt": "2026-12-10T21:57:51.632Z",
+        "createdAt": "2026-12-10T20:23:39.047Z",
+        "id": "o1XGxu4nmT5WLNl1",
+        "name": "Jesús Manuel Alonso Morales <tu_email@ejemplo.com>",
+        "type": "personal",
+        "icon": null,
+        "description": null,
+        "customTelemetryTags": [],
+        "creatorId": "5a91131f-79d2-4642-81b8-77900f54b006"
+      }
+    }
+  ],
+  "versionMetadata": {
+    "name": null,
+    "description": null
+  }
+}

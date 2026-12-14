@@ -1,0 +1,219 @@
+{
+  "id": "demo3Recepcion01",
+  "name": "Demo 3 - Telegram (recepción)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "c9067106-89a3-4a94-9fe4-c06734ef7244",
+      "name": "Cada 5 segundos",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const s = $getWorkflowStaticData('global');\nreturn [{ json: { offset: s.offset || 0 } }];"
+      },
+      "id": "7ae06583-3f45-4d4e-af7d-8d0766b32d7e",
+      "name": "Offset",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/getUpdates",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "offset",
+              "value": "={{ $json.offset }}"
+            },
+            {
+              "name": "timeout",
+              "value": "0"
+            },
+            {
+              "name": "allowed_updates",
+              "value": "[\"message\"]"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "ec6c874d-eac2-44ad-8919-5c72d901834a",
+      "name": "Leer mensajes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Avanza el offset (Telegram no volverá a entregar estos mensajes) y deja pasar SOLO los chats autorizados.\nconst s = $getWorkflowStaticData('global');\nconst res = $input.first().json || {};\nif (res.error || res.ok === false) {\n  s.errores = (s.errores || 0) + 1;\n  s.ultimo_error = String(res.error || res.description || 'error').slice(0, 200);\n  return [];\n}\nconst ups = res.result || [];\nif (!ups.length) return [];\ns.offset = Math.max(...ups.map((u) => u.update_id)) + 1;\nconst permitidos = String($env.TELEGRAM_CHAT_ID || '').split(',').map((x) => x.trim()).filter(Boolean);\nconst out = [];\nfor (const u of ups) {\n  const m = u.message;\n  if (!m || typeof m.text !== 'string') continue;\n  const id = String(m.chat.id);\n  if (!permitidos.includes(id)) {\n    s.ignorados = (s.ignorados || []).concat({ chat_id: id, fecha: new Date().toISOString() }).slice(-20);\n    continue;\n  }\n  // Mensajes de hace más de 2 minutos (enviados con el bot apagado): se descartan para no disparar el consumo al reactivarlo.\n  if (Date.now() / 1000 - (m.date || 0) > 120) {\n    s.descartados = (s.descartados || 0) + 1;\n    continue;\n  }\n  out.push({ json: { chat_id: id, texto: m.text.slice(0, 2000), nombre: (m.from && m.from.first_name) || '' } });\n}\nreturn out;"
+      },
+      "id": "a7ad976f-635f-4160-9334-cfa78dd56a63",
+      "name": "Filtrar y avanzar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "demo3Asistente01",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "chat_id": "={{ $json.chat_id }}",
+            "texto": "={{ $json.texto }}",
+            "nombre": "={{ $json.nombre }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "chat_id",
+              "displayName": "chat_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "texto",
+              "displayName": "texto",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "nombre",
+              "displayName": "nombre",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "ab742c30-81a1-460b-ac7d-3518c8a28bce",
+      "name": "Pasar al asistente",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Demo 3 · Recepción de Telegram\nConsulta Telegram cada 5 s (sin webhook: n8n no queda expuesto a internet).\nSolo pasan los mensajes del chat autorizado (`TELEGRAM_CHAT_ID` en .env); el resto se ignora y se anota en los datos estáticos del workflow.\nEl token del bot se lee de la variable de entorno `TELEGRAM_BOT_TOKEN` (.env), nunca del workflow.",
+        "height": 240,
+        "width": 520
+      },
+      "id": "b94fe2c5-a5b0-453e-8d01-977b8e4dbb5b",
+      "name": "Nota",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -280
+      ]
+    }
+  ],
+  "connections": {
+    "Cada 5 segundos": {
+      "main": [
+        [
+          {
+            "node": "Offset",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Offset": {
+      "main": [
+        [
+          {
+            "node": "Leer mensajes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer mensajes": {
+      "main": [
+        [
+          {
+            "node": "Filtrar y avanzar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filtrar y avanzar": {
+      "main": [
+        [
+          {
+            "node": "Pasar al asistente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Madrid",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "active": false
+}
