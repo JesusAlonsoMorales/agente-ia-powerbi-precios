@@ -128,7 +128,7 @@ SELECT cadena, round(percentile_cont(0.5) WITHIN GROUP (ORDER BY indice)::numeri
        count(*) AS pares_categoria_unidad
 FROM precios.v_indice_unidad GROUP BY cadena;
 
--- Índice por categoría CORREGIDO: mediana de sus índices por unidad (nunca mezcla €/kg con €/ud).
+-- Índice por categoría: mediana de sus índices por unidad (nunca mezcla €/kg con €/ud).
 CREATE OR REPLACE VIEW precios.v_indice_categoria AS
 SELECT cadena, categoria, round(percentile_cont(0.5) WITHIN GROUP (ORDER BY indice)::numeric) AS indice,
        string_agg(unidad_base || '=' || round(indice), ', ' ORDER BY unidad_base) AS detalle_unidades,

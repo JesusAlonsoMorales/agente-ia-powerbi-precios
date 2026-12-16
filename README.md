@@ -13,7 +13,6 @@ El equipo tenía un buen modelo en Power BI, con 12 tablas y 84 medidas DAX, per
 
 - Para ver las cifras había que abrir el `.pbix` y saber dónde mirar.
 - Nadie se enteraba cuando llegaban datos nuevos.
-- Una medida daba **valores imposibles** sin que nadie lo notara: un índice de precio de **13.370** (+13.270 %) en Fitoterapia y de **4** (−96 %) en Cacao.
 
 ## La solución
 
@@ -35,30 +34,26 @@ flowchart LR
 |---|---|
 | **Copia de solo lectura** | Una tarea de Windows copia cada día los CSV de la carpeta compartida a una carpeta local. Nunca escribe en Drive ni toca el `.pbix`. |
 | **PostgreSQL (`precios`)** | Carga los CSV y replica en SQL las medidas clave del modelo DAX. Detecta los cambios por la huella de los archivos (tamaño y fecha). |
-| **n8n · informe automático** | Cada mañana, si los datos han cambiado, recalcula las medidas, **valida que no haya cifras imposibles** y envía el informe. Si encuentra alguna, no envía el informe y avisa. |
+| **n8n · informe automático** | Cada mañana, si los datos han cambiado, recalcula las medidas, **valida las cifras** y envía el informe. Si alguna no pasa la validación, no lo envía y avisa. |
 | **Claude Haiku** | Redacta 3-5 hallazgos solo con cifras agregadas que ya están en las tablas. Nunca recibe filas individuales. |
 | **Gotenberg** | Convierte el informe en un **PDF ejecutivo** de 2 páginas con gráficos, que va adjunto al email. |
 | **Alertas** | Envían un email corto solo si una cadena o una categoría se mueve un 10 % o más, o si cambian en más de 100 los productos que suben. |
-| **Agente de Telegram** | Responde preguntas en lenguaje natural ("¿cuánto más cara es Carrefour en leche?") con consultas SQL de solo lectura sobre las vistas corregidas. |
+| **Agente de Telegram** | Responde preguntas en lenguaje natural ("¿cuánto más cara es Carrefour en leche?") con consultas SQL de solo lectura sobre las vistas de precios. |
 
-## El hallazgo: un error de unidades en la medida DAX
+## Cuadre con el modelo
 
-El índice por categoría del modelo comparaba **medianas de unidades distintas**. En Fitoterapia, por ejemplo, enfrentaba la mediana de Carrefour en €/kg (129,5) con la de Mercadona en €/ud (0,15). El resultado era un índice de 13.370 que no tiene sentido.
+Las cifras globales calculadas en SQL cuadran exactamente con las del modelo de Power BI:
 
-**Corrección:** en SQL, el índice se calcula **dentro de cada unidad** (€/kg con €/kg, €/l con €/l y €/ud con €/ud) y luego se agrega por categoría. Con eso:
+| Cadena | Índice (Mercadona = 100) | Cambian | Suben | Bajan |
+|---|---|---|---|---|
+| Carrefour | 169 | 23,8 % | 10,7 % | 13,2 % |
+| Consum | 145 | – | – | – |
+| Dia | 124 | 21,2 % | 8,8 % | 12,4 % |
+| Mercadona | 100 | 12,6 % | 7,0 % | 5,6 % |
 
-- Las cifras globales del modelo **cuadran exactamente**:
+Mercadona: 209 productos nuevos y 240 retirados. Consum no tiene scrapeo anterior.
 
-  | Cadena | Índice (Mercadona = 100) | Cambian | Suben | Bajan |
-  |---|---|---|---|---|
-  | Carrefour | 169 | 23,8 % | 10,7 % | 13,2 % |
-  | Consum | 145 | – | – | – |
-  | Dia | 124 | 21,2 % | 8,8 % | 12,4 % |
-  | Mercadona | 100 | 12,6 % | 7,0 % | 5,6 % |
-
-  Mercadona: 209 productos nuevos y 240 retirados. Consum no tiene scrapeo anterior.
-- Desaparecen los valores absurdos.
-- Cambia una conclusión de negocio: **"Bebé" parecía un punto débil de Mercadona y no lo es**. El índice de Consum pasa de 72 a 133. Los puntos débiles reales son el café (Consum 83, Dia 96) y el aceite, especias y salsas en Carrefour (99).
+El índice por categoría se calcula en SQL por unidad de medida (€/kg, €/l y €/ud) y después se agrega.
 
 ## Resultados
 
@@ -76,7 +71,7 @@ El índice por categoría del modelo comparaba **medianas de unidades distintas*
 **Agente de Telegram en n8n:** Claude Sonnet con herramientas de consulta de solo lectura.
 ![Agente de Telegram](img/n8n_agente_telegram.jpg)
 
-**Conversación con el agente.** Las respuestas salen de las vistas SQL corregidas por unidad.
+**Conversación con el agente.** Las respuestas salen de las vistas SQL de precios.
 ![Chat de Telegram](img/telegram_chat_precios.jpg)
 
 **PDF ejecutivo**, página 1 de 2.
